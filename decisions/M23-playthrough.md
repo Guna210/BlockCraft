@@ -2,7 +2,7 @@
 
 ## Targets and inputs
 
-1. Use the Singleplayer DOM button and the world-list canvas to create a Survival world with the standard seed. Leave the settings at their defaults and assert the resulting game mode and render settings.
+1. Use the Singleplayer DOM button and the world-list canvas to create a Survival world with the standard seed. Open Settings from the pause menu, use the Video controls to select render distance 4 and turn particles and clouds off, then assert the resulting settings, including that LOD and post-processing are off.
 2. Locate Oakwood Forest and use loaded block reads to find a trunk. Teleport to an adjacent standing position, walk toward the trunk and hold attack on its logs.
 3. Fill the inventory and Workbench grids by clicking the reported canvas rectangles. Place the Workbench from its hotbar slot and interact with it using the crosshair.
 4. Aim at the next staircase cell, mine the blocks in the way and walk into the excavated step. Count collected cobblestone as well as checking that the player reaches the lower steps.
@@ -24,7 +24,7 @@ The debug API is limited to input and look, teleport, time skips, locate and rea
 
 ## Waiting
 
-Poll for UI screens, block edits, ground contact, pickups, the Kiln's output, and persisted blocks. Check moving entities on animation frames and cap combat and the overall scenario. Capture each step through the shared fixture so console and rendering checks apply throughout the run.
+Poll for UI screens, block edits, ground contact, pickups, the Kiln's output, and persisted blocks. Each poll includes the step and the condition it waits for. A Node-side deadline bounds individual browser responses, including the screen snapshot after clicking Close. Mining verifies the ray and holds attack in a single browser call. Staircase movement releases forward on the frame the player lands on the tread. Both use browser-side deadlines, as does combat. The Workbench output places the sword and bed directly into the hotbar, swapping a stack into storage when needed. Log elapsed milliseconds for every step and the total, including failures. Capture each step through the shared fixture so console and rendering checks apply throughout the run.
 
 ## Defects
 
@@ -36,6 +36,6 @@ The Workbench previously registered the original inventory hitboxes first and th
 
 ## Verification
 
-The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes. The publish gate requires one complete local Playwright pass with zero retries, all ten reviewed screenshots and the M23 quick verification evidence.
+The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes. The publish gate requires one complete local Playwright pass with zero retries, all ten reviewed screenshots and the M23 quick verification evidence. Follow-up changes are verified by one complete local no-retry pass with step timings and PR Verify.
 
 After the first green Verify run on the PR head, the owner reruns the shard containing M23 twice. All three executions must pass M23 with zero retries. Record the run and job IDs and the M23 duration for each execution in the handoff before marking the PR verified.

@@ -17,24 +17,66 @@ const offset = ([x, y, z]: Position, dx: number, dy: number, dz: number): Positi
 ];
 
 class Survival {
+  step = 'setup';
+
   constructor(readonly page: Page) {}
+
+  async bounded<T>(description: string, work: Promise<T>, timeout = 20_000): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'M23 step ' +
+                    this.step +
+                    ': ' +
+                    description +
+                    ' did not return within ' +
+                    timeout +
+                    'ms',
+                ),
+              ),
+            timeout,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  waitFor<T>(description: string, read: () => Promise<T>, options = poll) {
+    const message = 'M23 step ' + this.step + ': waiting for ' + description;
+    return expect.poll(() => this.bounded(description, read()), { ...options, message });
+  }
 
   player() {
     return this.page.evaluate(() => window.__blockcraft!.getPlayer!());
   }
 
-  screen() {
-    return this.page.evaluate(() => window.__blockcraft!.getScreen!());
+  screen(reason = 'screen snapshot') {
+    return this.bounded(
+      reason,
+      this.page.evaluate(() => window.__blockcraft!.getScreen!()),
+    );
   }
 
   inventory() {
     return this.page.evaluate(() => window.__blockcraft!.getInventory!());
   }
 
-  async count(id: string) {
-    return (await this.inventory()).reduce(
-      (total, stack) => total + (stack?.id === id ? stack.count : 0),
-      0,
+  count(id: string) {
+    return this.page.evaluate(
+      (item) =>
+        window.__blockcraft!.getInventory!().reduce(
+          (total, stack) => total + (stack?.id === item ? stack.count : 0),
+          0,
+        ),
+      id,
     );
   }
 
@@ -55,7 +97,10 @@ class Survival {
 
   async ground(at: Position) {
     await this.teleport(at);
-    await expect.poll(async () => (await this.player()).onGround, poll).toBe(true);
+    await this.waitFor(
+      'ground contact at ' + at.join(', '),
+      async () => (await this.player()).onGround,
+    ).toBe(true);
   }
 
   look(at: Position) {
@@ -73,77 +118,121 @@ class Survival {
     });
   }
 
-  target(at: Position, height = 0.5) {
-    return this.page.evaluate(
-      ({ at: [x, y, z], height }) => {
-        const api = window.__blockcraft!;
-        const [px, py, pz] = api.getPlayer!().pos;
-        const nearest = (p: number, b: number) => Math.max(b + 0.04, Math.min(p, b + 0.96));
-        // At the foot of a tree, the trunk above can obscure the lower log's centre.
-        // Try its near side before concluding that it is out of view.
-        for (const [tx, ty, tz] of [
-          [x + 0.5, y + height, z + 0.5],
-          [nearest(px, x), y + height, nearest(pz, z)],
-          [nearest(px, x), y + 0.12, nearest(pz, z)],
-          [nearest(px, x), y + 0.88, nearest(pz, z)],
-        ] as const) {
-          const [dx, dy, dz] = [tx - px, ty - py - 1.62, tz - pz];
-          api.look!(Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
-          const hit = api.raycast!();
-          if (hit.block?.[0] === x && hit.block[1] === y && hit.block[2] === z) return hit;
-        }
-        return api.raycast!();
-      },
-      { at, height },
+  target(at: Position, height = 0.5, mining?: string | true) {
+    const description = mining
+      ? 'mining ' + (mining === true ? 'the targeted block' : mining)
+      : 'aiming at a block';
+    return this.bounded(
+      description + ' at ' + at.join(', '),
+      this.page.evaluate(
+        async ({ at: [x, y, z], height, mining }) => {
+          const api = window.__blockcraft!;
+          const cell: Position = [x, y, z];
+          const selected = (block?: Position) =>
+            block?.[0] === x && block[1] === y && block[2] === z;
+          const wait = (predicate: () => boolean, message: string, timeout: number) =>
+            new Promise<void>((resolve, reject) => {
+              const deadline = performance.now() + timeout;
+              const frame = (now: number) => {
+                if (predicate()) resolve();
+                else if (now >= deadline) reject(new Error(message));
+                else requestAnimationFrame(frame);
+              };
+              requestAnimationFrame(frame);
+            });
+
+          const actual = mining ? api.getBlock!(...cell).id : null;
+          if (mining) {
+            if (mining === true && actual === 'air') return { hit: api.raycast!(), mined: null };
+            if (typeof mining === 'string' && actual !== mining)
+              throw new Error('Expected ' + mining + ' at ' + cell + ', found ' + actual);
+            if (Math.hypot(...api.getPlayer!().vel) >= 0.05)
+              await wait(
+                () => Math.hypot(...api.getPlayer!().vel) < 0.05,
+                'Player did not settle before mining ' + cell,
+                30_000,
+              );
+          }
+          const [px, py, pz] = api.getPlayer!().pos;
+          const nearest = (p: number, b: number) => Math.max(b + 0.04, Math.min(p, b + 0.96));
+          // Try a near face when a neighboring block obscures the center.
+          let hit = api.raycast!();
+          for (const [tx, ty, tz] of [
+            [x + 0.5, y + height, z + 0.5],
+            [nearest(px, x), y + height, nearest(pz, z)],
+            [nearest(px, x), y + 0.12, nearest(pz, z)],
+            [nearest(px, x), y + 0.88, nearest(pz, z)],
+          ]) {
+            const dx = tx! - px;
+            const dy = ty! - py - 1.62;
+            const dz = tz! - pz;
+            api.look!(Math.atan2(dz, dx), Math.atan2(dy, Math.hypot(dx, dz)));
+            hit = api.raycast!();
+            if (selected(hit.block)) break;
+          }
+          if (mining) {
+            if (!selected(hit.block))
+              throw new Error('Crosshair missed ' + actual + ' at ' + cell + ', hit ' + hit.block);
+            api.input!('attack', true);
+            try {
+              await wait(
+                () => api.getBlock!(...cell).id === 'air',
+                'Held attack did not break ' + actual + ' at ' + cell,
+                60_000,
+              );
+            } finally {
+              api.input!('attack', false);
+            }
+          }
+          return { hit, mined: actual };
+        },
+        { at, height, mining },
+      ),
+      mining ? 95_000 : 20_000,
     );
   }
 
   async aim(at: Position, height = 0.5) {
-    const ray = await this.target(at, height);
+    const { hit: ray } = await this.target(at, height);
     expect(ray.block, `crosshair target ${at.join(', ')}`).toEqual(at);
     return ray;
   }
 
-  async mine(at: Position, id: string) {
-    expect((await this.block(at)).id).toBe(id);
-    await expect
-      .poll(async () => {
-        const { vel } = await this.player();
-        return Math.hypot(...vel);
-      }, poll)
-      .toBeLessThan(0.05);
-    await this.aim(at);
-    await this.page.evaluate(
-      ({ at, id }) => {
+  async mine(at: Position, id?: string) {
+    return (await this.target(at, 0.5, id ?? true)).mined;
+  }
+
+  async descend(tread: Position) {
+    await this.bounded(
+      'landing on staircase tread ' + tread.join(', '),
+      this.page.evaluate(([x, y, z]) => {
         const api = window.__blockcraft!;
-        const startTicks = api.getWorldTime!();
-        const deadline = performance.now() + 60_000;
-        api.input!('attack', true);
+        const [px, py, pz] = api.getPlayer!().pos;
+        const dx = x + 0.5 - px;
+        const dz = z + 0.5 - pz;
+        api.look!(Math.atan2(dz, dx), Math.atan2(y - py, Math.hypot(dx, dz)));
+        const deadline = performance.now() + 30_000;
+        api.input!('forward', true);
         return new Promise<void>((resolve, reject) => {
-          const waitForBreak = (now: number) => {
-            if (api.getBlock!(...at).id === 'air') {
-              api.input!('attack', false);
+          const frame = (now: number) => {
+            const { pos, onGround } = api.getPlayer!();
+            if (
+              onGround &&
+              Math.floor(pos[0]) === x &&
+              Math.floor(pos[2]) === z &&
+              Math.abs(pos[1] - y) < 0.1
+            ) {
+              api.input!('forward', false);
               resolve();
             } else if (now >= deadline) {
-              const diagnostic = {
-                player: api.getPlayer!(),
-                mining: api.getInteraction!(),
-                ray: api.raycast!(),
-                ticks: api.getWorldTime!() - startTicks,
-                fps: api.getRenderStats().fps,
-              };
-              api.input!('attack', false);
-              reject(
-                new Error(
-                  `Could not mine ${id} at ${at.join(', ')}: ${JSON.stringify(diagnostic)}`,
-                ),
-              );
-            } else requestAnimationFrame(waitForBreak);
+              api.input!('forward', false);
+              reject(new Error('Did not land on staircase tread ' + [x, y, z]));
+            } else requestAnimationFrame(frame);
           };
-          requestAnimationFrame(waitForBreak);
+          requestAnimationFrame(frame);
         });
-      },
-      { at, id },
+      }, tread),
+      35_000,
     );
   }
 
@@ -163,12 +252,18 @@ class Survival {
 
   async openInventory() {
     await this.page.keyboard.press('KeyE');
-    await expect.poll(async () => (await this.screen()).name, poll).toBe('inventory');
+    await this.waitFor('inventory to open', async () => (await this.screen()).name).toBe(
+      'inventory',
+    );
   }
 
   async close() {
-    await this.click((await this.screen()).closeButton);
-    await expect.poll(async () => (await this.screen()).name, poll).toBeNull();
+    const { name, closeButton } = await this.screen('screen snapshot before Close');
+    await this.bounded('clicking the ' + name + ' close button', this.click(closeButton));
+    await this.waitFor(
+      name + ' to close after its close button was clicked',
+      async () => (await this.screen()).name,
+    ).toBeNull();
   }
 
   async craft(result: string, ingredients: Array<string | null>, amount: number, copies = 1) {
@@ -198,7 +293,24 @@ class Survival {
         expect((await this.inventory())[source]).toMatchObject({ ...rest });
       }
     }
-    await this.shiftClick(screen.outputSlot);
+    if (result === 'stone_sword' || result === 'bed') {
+      // Put the single result in reach while the Workbench is already open.
+      const stock = await this.inventory();
+      const hotbar = stock.slice(0, 9);
+      const empty = hotbar.findIndex((stack) => !stack);
+      const spare = hotbar.findIndex((stack) => stack?.id === 'dirt' || stack?.id === 'flint');
+      const target = empty >= 0 ? empty : spare >= 0 ? spare : 8;
+      await this.click(screen.outputSlot);
+      await this.click(screen.slots[inventoryOffset + target]);
+      if (hotbar[target]) {
+        const storage = stock.findIndex((stack, slot) => slot >= 9 && slot < 36 && !stack);
+        expect(storage, 'empty storage for the displaced hotbar stack').toBeGreaterThanOrEqual(9);
+        await this.click(screen.slots[inventoryOffset + storage]);
+      }
+      expect((await this.inventory())[target]?.id, result + ' in the hotbar').toBe(result);
+    } else {
+      await this.shiftClick(screen.outputSlot);
+    }
     expect(await this.count(result), `crafted ${result}`).toBe(before + amount);
   }
 
@@ -218,14 +330,20 @@ class Survival {
       await this.close();
     }
     await this.page.keyboard.press(String(target + 1));
-    await expect.poll(async () => (await this.player()).selectedSlot, poll).toBe(target);
+    await this.waitFor(
+      'hotbar selection of ' + id,
+      async () => (await this.player()).selectedSlot,
+    ).toBe(target);
   }
 
   async use(at: Position, check: () => Promise<unknown>, expected: unknown, height?: number) {
     await this.aim(at, height);
     await this.input('use', true);
     try {
-      await expect.poll(check, poll).toEqual(expected);
+      await this.waitFor(
+        'use on ' + at.join(', ') + ' to yield ' + String(expected),
+        check,
+      ).toEqual(expected);
     } finally {
       await this.input('use', false);
     }
@@ -243,51 +361,49 @@ class Survival {
   }
 
   async collect(at: Position, id: string, amount: number) {
-    await expect
-      .poll(
-        async () => {
-          const count = await this.count(id);
-          if (count >= amount) return count;
-          const stand = await this.page.evaluate(
-            ({ at, id }) => {
-              const api = window.__blockcraft!;
-              const items = api.getEntities!({ type: 'item' }).filter(
-                (e) =>
-                  e.item === id &&
-                  Math.hypot(
-                    e.pos[0] - at[0] - 0.5,
-                    e.pos[1] - at[1] - 0.5,
-                    e.pos[2] - at[2] - 0.5,
-                  ) < 8,
-              );
-              const player = api.getPlayer!();
-              for (const item of items) {
-                const [x, y, z] = item.pos.map(Math.floor) as Position;
-                for (let floor = y; floor >= y - 3; floor--) {
-                  const block = (dy: number) => api.getBlock!(x, floor + dy, z).id;
-                  if (
-                    block(0) !== 'air' ||
-                    block(1) !== 'air' ||
-                    ['air', 'water', 'lava'].includes(block(-1))
-                  )
-                    continue;
-                  const candidate: Position = [x + 0.5, floor, z + 0.5];
-                  if (
-                    Math.hypot(...candidate.map((coord, axis) => coord - player.pos[axis]!)) > 0.25
-                  )
-                    return candidate;
+    await this.waitFor(
+      'pickup of ' + id + ' near ' + at.join(', '),
+      () =>
+        this.page.evaluate(
+          ({ at, id, amount }) => {
+            const api = window.__blockcraft!;
+            const count = api.getInventory!().reduce(
+              (total, stack) => total + (stack?.id === id ? stack.count : 0),
+              0,
+            );
+            if (count >= amount) return count;
+            const items = api.getEntities!({ type: 'item' }).filter(
+              (e) =>
+                e.item === id &&
+                Math.hypot(e.pos[0] - at[0] - 0.5, e.pos[1] - at[1] - 0.5, e.pos[2] - at[2] - 0.5) <
+                  8,
+            );
+            const player = api.getPlayer!();
+            for (const item of items) {
+              const [x, y, z] = item.pos.map(Math.floor) as Position;
+              for (let floor = y; floor >= y - 3; floor--) {
+                const block = (dy: number) => api.getBlock!(x, floor + dy, z).id;
+                if (
+                  block(0) !== 'air' ||
+                  block(1) !== 'air' ||
+                  ['air', 'water', 'lava'].includes(block(-1))
+                )
+                  continue;
+                const candidate: Position = [x + 0.5, floor, z + 0.5];
+                if (
+                  Math.hypot(...candidate.map((coord, axis) => coord - player.pos[axis]!)) > 0.25
+                ) {
+                  api.teleport!(...candidate);
+                  return count;
                 }
               }
-              return null;
-            },
-            { at, id },
-          );
-          if (stand) await this.teleport(stand);
-          return count;
-        },
-        { ...poll, timeout: 60_000, message: `collect ${id} near ${at.join(', ')}` },
-      )
-      .toBeGreaterThanOrEqual(amount);
+            }
+            return count;
+          },
+          { at, id, amount },
+        ),
+      { ...poll, timeout: 60_000 },
+    ).toBeGreaterThanOrEqual(amount);
   }
 
   findTree(near: Position) {
@@ -410,7 +526,7 @@ class Survival {
     );
     for (const { at, stand } of candidates) {
       await this.ground(stand);
-      const hit = (await this.target(at)).block;
+      const hit = (await this.target(at)).hit.block;
       if (hit?.every((coord, i) => coord === at[i])) return at;
     }
     return null;
@@ -469,61 +585,64 @@ class Survival {
 
   async hunt(types: string[], retreat: Position) {
     let target: Target | undefined;
-    await expect
-      .poll(
-        async () => {
-          target = (await this.entities(types)).find((e) => e.state === 'alive' && e.health > 0);
-          return Boolean(target);
-        },
-        { ...poll, timeout: 60_000 },
-      )
-      .toBe(true);
-    const { id } = target!;
-    const attack = await this.page.evaluate(
-      ({ id, retreat }) => {
-        const api = window.__blockcraft!;
-        const find = () =>
-          api.getEntities!().find((e): e is Target => 'health' in e && e.id === id);
-        const initial = find()!;
-        let hits = 0;
-        let lastHealth = initial.health;
-        let lastSwing = -Infinity;
-        const start = performance.now();
-        return new Promise<{ hits: number; killed: boolean; pos: Position }>((resolve) => {
-          const swing = (now: number) => {
-            api.input!('attack', false);
-            const mob = find();
-            const player = api.getPlayer!();
-            if (mob && mob.health < lastHealth) hits++;
-            if (mob && mob.state === 'dying') {
-              resolve({ hits, killed: true, pos: mob.pos });
-              return;
-            }
-            if (!mob || player.health <= 8 || now - start > 120_000) {
-              api.teleport!(...retreat);
-              resolve({ hits, killed: false, pos: player.pos });
-              return;
-            }
-            lastHealth = mob.health;
-            const tick = api.getWorldTime!();
-            if (tick - lastSwing >= 12) {
-              const [x, y, z] = mob.pos;
-              if (Math.hypot(x - player.pos[0], z - player.pos[2]) > 2)
-                api.teleport!(x - 1.4, y, z);
-              const [px, py, pz] = api.getPlayer!().pos;
-              api.look!(
-                Math.atan2(z - pz, x - px),
-                Math.atan2(y + 0.7 - py - 1.62, Math.hypot(x - px, z - pz)),
-              );
-              api.input!('attack', true);
-              lastSwing = tick;
-            }
-            requestAnimationFrame(swing);
-          };
-          requestAnimationFrame(swing);
-        });
+    await this.waitFor(
+      'natural spawn of ' + types.join(', '),
+      async () => {
+        target = (await this.entities(types)).find((e) => e.state === 'alive' && e.health > 0);
+        return Boolean(target);
       },
-      { id, retreat },
+      { ...poll, timeout: 60_000 },
+    ).toBe(true);
+    const { id } = target!;
+    const attack = await this.bounded(
+      'fight with ' + target!.type,
+      this.page.evaluate(
+        ({ id, retreat }) => {
+          const api = window.__blockcraft!;
+          const find = () =>
+            api.getEntities!().find((e): e is Target => 'health' in e && e.id === id);
+          const initial = find()!;
+          let hits = 0;
+          let lastHealth = initial.health;
+          let lastSwing = -Infinity;
+          const start = performance.now();
+          return new Promise<{ hits: number; killed: boolean; pos: Position }>((resolve) => {
+            const swing = (now: number) => {
+              api.input!('attack', false);
+              const mob = find();
+              const player = api.getPlayer!();
+              if (mob && mob.health < lastHealth) hits++;
+              if (mob && mob.state === 'dying') {
+                resolve({ hits, killed: true, pos: mob.pos });
+                return;
+              }
+              if (!mob || player.health <= 8 || now - start > 120_000) {
+                api.teleport!(...retreat);
+                resolve({ hits, killed: false, pos: player.pos });
+                return;
+              }
+              lastHealth = mob.health;
+              const tick = api.getWorldTime!();
+              if (tick - lastSwing >= 12) {
+                const [x, y, z] = mob.pos;
+                if (Math.hypot(x - player.pos[0], z - player.pos[2]) > 2)
+                  api.teleport!(x - 1.4, y, z);
+                const [px, py, pz] = api.getPlayer!().pos;
+                api.look!(
+                  Math.atan2(z - pz, x - px),
+                  Math.atan2(y + 0.7 - py - 1.62, Math.hypot(x - px, z - pz)),
+                );
+                api.input!('attack', true);
+                lastSwing = tick;
+              }
+              requestAnimationFrame(swing);
+            };
+            requestAnimationFrame(swing);
+          });
+        },
+        { id, retreat },
+      ),
+      125_000,
     );
     expect(attack.hits, 'the sword damaged the selected creature').toBeGreaterThan(0);
     expect(attack.killed, 'the damage sequence put that creature into its death animation').toBe(
@@ -542,399 +661,447 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
   getRenderStats,
 }) => {
   test.setTimeout(process.env.CI ? 25 * 60_000 : 60 * 60_000);
+  page.setDefaultTimeout(120_000);
   const game = new Survival(page);
+  const started = performance.now();
+  const step = async (name: string, work: () => Promise<void>) => {
+    game.step = name.slice(0, 2);
+    const start = performance.now();
+    try {
+      await test.step(name, work);
+    } finally {
+      console.log('M23 step ' + game.step, Math.round(performance.now() - start));
+    }
+  };
   const worldList = page.locator('#world-list-canvas');
   const singleplayer = page.getByRole('button', { name: 'Singleplayer' });
   const shot = async (name: string) => {
-    const png = await assertAndSaveScreenshot({ milestone: 'm23', name: `m23-${name}` });
+    const png = await game.bounded(
+      'screenshot ' + name,
+      assertAndSaveScreenshot({ milestone: 'm23', name: `m23-${name}` }),
+      120_000,
+    );
     assertNotBlank(png);
     assertNoMissingTexture(png);
   };
 
-  await test.step('01 — Create the seeded Survival world', async () => {
-    await singleplayer.click();
-    await worldList.click({ position: { x: 330, y: 636 } });
-    await page.keyboard.type(worldName);
-    await worldList.click({ position: { x: 639, y: 228 } });
-    await page.keyboard.type(seed);
-    await expect(worldList).toHaveAttribute(
-      'aria-label',
-      new RegExp(`${seed}.*Mode survival`, 'i'),
-    );
-    await worldList.click({ position: { x: 875, y: 479 } });
-    await expect(worldList).toBeHidden({ timeout: 120_000 });
-    expect((await game.player()).mode).toBe('survival');
-    expect(await page.evaluate(() => window.__blockcraft!.getSettings!())).toMatchObject({
-      renderDistance: 8,
-      lod: false,
-      fxaa: false,
-      bloom: false,
-      godRays: false,
+  try {
+    await step('01 — Create the seeded Survival world', async () => {
+      await singleplayer.click();
+      await worldList.click({ position: { x: 330, y: 636 } });
+      await page.keyboard.type(worldName);
+      await worldList.click({ position: { x: 639, y: 228 } });
+      await page.keyboard.type(seed);
+      await expect(worldList, 'M23 step 01: seeded Survival create form').toHaveAttribute(
+        'aria-label',
+        new RegExp(`${seed}.*Mode survival`, 'i'),
+      );
+      await worldList.click({ position: { x: 875, y: 479 } });
+      await expect(worldList, 'M23 step 01: the created world to load').toBeHidden({
+        timeout: 120_000,
+      });
+      expect((await game.player()).mode).toBe('survival');
+      await page.keyboard.press('Escape');
+      await game.waitFor('the pause menu', async () => (await game.screen()).name).toBe('pause');
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      const settings = page.locator('#settings-screen');
+      await expect(settings, 'M23 step 01: Settings to open').toBeVisible();
+      for (let click = 0; click < 4; click++)
+        await settings.getByRole('button', { name: 'Render distance decrease' }).click();
+      await settings.getByRole('button', { name: 'Particles: ON', exact: true }).click();
+      await settings.getByRole('button', { name: 'Clouds: FANCY', exact: true }).click();
+      await settings.getByRole('button', { name: 'Clouds: FAST', exact: true }).click();
+      expect(await page.evaluate(() => window.__blockcraft!.getSettings!())).toMatchObject({
+        renderDistance: 4,
+        particles: false,
+        clouds: 'off',
+        lod: false,
+        fxaa: false,
+        bloom: false,
+        godRays: false,
+      });
+      await settings.getByRole('button', { name: 'Done', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await game.waitFor('gameplay to resume', async () => (await game.screen()).name).toBeNull();
+      await game
+        .waitFor('render distance 4 in the streamer', () =>
+          page.evaluate(() => window.__blockcraft!.getStreamingStats!().renderDistance),
+        )
+        .toBe(4);
+      await game
+        .waitFor('terrain meshes', async () => (await getRenderStats()).chunksMeshed)
+        .toBeGreaterThan(20);
+      await shot('step01-menu-world');
     });
-    await expect.poll(async () => (await getRenderStats()).chunksMeshed, poll).toBeGreaterThan(20);
-    await shot('step01-menu-world');
-  });
 
-  let home: Position;
-  let workshop: Position;
-  let planks: string;
-  await test.step('02 — Find a forest and harvest four logs', async () => {
-    const forest = await game.locate('biome', 'oakwood_forest', (await game.player()).pos);
-    expect(forest).not.toBeNull();
-    await game.ground(offset(forest!, 0.5, 1, 0.5));
-    let tree: Awaited<ReturnType<Survival['findTree']>>;
-    await expect
-      .poll(async () => {
-        tree = await game.findTree(forest!);
-        return tree !== null;
-      }, poll)
-      .toBe(true);
-    const { foot, stand } = tree!;
-    const [x, bottom, z] = foot;
-    await game.ground(stand);
-    await game.look(center(foot));
-    await game.input('forward', true);
-    try {
-      const before = stand;
-      await expect
-        .poll(async () => {
-          const { pos } = await game.player();
-          return Math.hypot(pos[0] - before[0], pos[2] - before[2]);
-        }, poll)
-        .toBeGreaterThan(0.05);
-    } finally {
-      await game.input('forward', false);
-    }
-    for (let i = 0; i < 4; i++) {
-      await game.mine(offset(foot, 0, i, 0), 'oak_log');
-      if (i === 1) await game.ground([x + 0.5, bottom, z + 0.5]);
-      await expect.poll(() => game.count('oak_log'), poll).toBe(i + 1);
-    }
-    planks = 'oak_planks';
-    await shot('step02-logs');
-    home = await game.clearing(foot);
-  });
-
-  const pickaxe = (material: string) => [
-    material,
-    material,
-    material,
-    null,
-    'stick',
-    null,
-    null,
-    'stick',
-    null,
-  ];
-  const sticks = () =>
-    game.craft('stick', [planks, null, null, planks, null, null, null, null, null], 4);
-  await test.step('03 — Craft planks, Workbench, sticks and wooden pickaxe', async () => {
-    await game.openInventory();
-    await game.craft(planks, ['oak_log', null, null, null], 16, 4);
-    await game.craft('workbench', [planks, planks, planks, planks], 1);
-    await game.close();
-    workshop = [Math.floor(home[0]) + 1, Math.floor(home[1]), Math.floor(home[2])];
-    await game.place('workbench', workshop);
-    await game.openBlock(workshop, 'crafting');
-    await sticks();
-    await sticks();
-    await game.craft('wooden_pickaxe', pickaxe(planks), 1);
-    await shot('step03-workbench');
-    await game.close();
-  });
-
-  let mineSite: Position;
-  await test.step('04 — Dig a staircase and craft stone tools and Kiln', async () => {
-    await game.select('wooden_pickaxe');
-    const start = await game.player();
-    const [x, y, z] = start.pos.map(Math.floor) as Position;
-    const axis = await game.page.evaluate(
-      ([x, y, z]) => {
-        const api = window.__blockcraft!;
-        const directions = [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ] as const;
-        return (
-          directions.find(
-            ([dx, dz]) =>
-              api.getBlock!(x + dx, y - 1, z + dz).id !== 'air' &&
-              api.getBlock!(x + dx, y, z + dz).id === 'air' &&
-              api.getBlock!(x + dx, y + 1, z + dz).id === 'air',
-          ) ?? null
-        );
-      },
-      [x, y, z] as Position,
-    );
-    expect(axis).not.toBeNull();
-    const [dx, dz] = axis!;
-    let stone = 0;
-    for (let step = 1; stone < 14 && step <= 45; step++) {
-      const next: Position = [x + dx * step, y - step, z + dz * step];
-      for (const height of [2, 1, 0]) {
-        const cell = offset(next, 0, height, 0);
-        const { id } = await game.block(cell);
-        if (id === 'air') continue;
-        await game.mine(cell, id);
-        if (id === 'stone') stone++;
-      }
-      await game.look([next[0] + 0.5, next[1] + 1.62, next[2] + 0.5]);
+    let home: Position;
+    let workshop: Position;
+    let planks: string;
+    await step('02 — Find a forest and harvest four logs', async () => {
+      const forest = await game.locate('biome', 'oakwood_forest', (await game.player()).pos);
+      expect(forest).not.toBeNull();
+      await game.ground(offset(forest!, 0.5, 1, 0.5));
+      let tree: Awaited<ReturnType<Survival['findTree']>>;
+      await game
+        .waitFor('a harvestable tree in the forest', async () => {
+          tree = await game.findTree(forest!);
+          return tree !== null;
+        })
+        .toBe(true);
+      const { foot, stand } = tree!;
+      const [x, bottom, z] = foot;
+      await game.ground(stand);
+      await game.look(center(foot));
       await game.input('forward', true);
       try {
-        await expect
-          .poll(
-            async () => {
-              const p = await game.player();
-              return (
-                p.onGround &&
-                Math.floor(p.pos[0]) === next[0] &&
-                Math.floor(p.pos[2]) === next[2] &&
-                Math.abs(p.pos[1] - next[1]) < 0.1
-              );
-            },
-            { ...poll, intervals: [30, 50, 100] },
-          )
-          .toBe(true);
+        const before = stand;
+        await game
+          .waitFor('forward movement to the tree', async () => {
+            const { pos } = await game.player();
+            return Math.hypot(pos[0] - before[0], pos[2] - before[2]);
+          })
+          .toBeGreaterThan(0.05);
       } finally {
         await game.input('forward', false);
       }
-      if (stone >= 8 && stone < 11)
-        await expect.poll(() => game.count('cobblestone'), poll).toBeGreaterThanOrEqual(8);
-    }
-    await expect.poll(() => game.count('cobblestone'), poll).toBeGreaterThanOrEqual(14);
-    mineSite = (await game.player()).pos;
-    await shot('step04-staircase');
-
-    await game.ground(home);
-    await game.openBlock(workshop, 'crafting');
-    await game.craft('stone_pickaxe', pickaxe('cobblestone'), 1);
-    await game.craft(
-      'kiln',
-      Array.from({ length: 9 }, (_, i) => (i === 4 ? null : 'cobblestone')),
-      1,
-    );
-    await game.craft(
-      'stone_sword',
-      ['cobblestone', null, null, 'cobblestone', null, null, 'stick', null, null],
-      1,
-    );
-    await game.close();
-  });
-
-  await test.step('05 — Gather coal, iron, copper and sand', async () => {
-    await game.select('stone_pickaxe');
-    let near = mineSite;
-    for (const [ore, drop, count] of [
-      ['coal_ore', 'coal', 3],
-      ['iron_ore', 'raw_iron', 3],
-      ['copper_ore', 'raw_copper', 7],
-    ] as const) {
-      for (let block = 0; block < count; block++) {
-        const target = await game.locate('ore', ore, near);
-        expect(target, ore).not.toBeNull();
-        let at = target!;
-        const p = (await game.player()).pos;
-        const inReach = Math.hypot(...p.map((coord, i) => coord - at[i]!)) < 4;
-        const sight = inReach ? (await game.target(at)).block : undefined;
-        const visible = sight?.every((coord, i) => coord === at[i]);
-        const exposed = visible ? at : await game.standBy(at, ore);
-        if (exposed) at = exposed;
-        else {
-          await game.surface(at);
-          const top = Math.floor((await game.player()).pos[1]) - 1;
-          for (let y = top; y > at[1]; y--) {
-            const cell: Position = [at[0], y, at[2]];
-            const { id } = await game.block(cell);
-            if (id !== 'air') await game.mine(cell, id);
-            await expect
-              .poll(async () => {
-                const player = await game.player();
-                return player.onGround && player.pos[1] <= y + 0.1;
-              }, poll)
-              .toBe(true);
-          }
-        }
-        const before = await game.count(drop);
-        await game.mine(at, ore);
-        if (before < count) await game.collect(at, drop, before + 1);
-        near = at;
+      for (let i = 0; i < 4; i++) {
+        await game.mine(offset(foot, 0, i, 0), 'oak_log');
+        if (i === 1) await game.ground([x + 0.5, bottom, z + 0.5]);
+        await game
+          .waitFor('the mined log to enter inventory', () => game.count('oak_log'))
+          .toBe(i + 1);
       }
-      expect(await game.count(drop)).toBeGreaterThanOrEqual(count);
-    }
-    const desert = await game.locate('biome', 'desert', home);
-    expect(desert).not.toBeNull();
-    await game.ground(offset(desert!, 0.5, 1, 0.5));
-    for (let i = 0; i < 4; i++) {
-      const at = await game.findSurface(desert!, 'sand', 24);
-      expect(at).not.toBeNull();
-      const standing = await game.standBy(at!);
-      if (!standing) await game.surface(at!);
-      await game.mine(at!, 'sand');
-      await game.collect(at!, 'sand', i + 1);
-    }
-    await game.openInventory();
-    await shot('step05-materials');
-    await game.close();
-  });
+      planks = 'oak_planks';
+      await shot('step02-logs');
+      home = await game.clearing(foot);
+    });
 
-  await test.step('06 — Smelt iron, copper and sand, then craft an iron pickaxe', async () => {
-    await game.ground(home);
-    const kiln = offset(workshop, 0, 0, 1);
-    await game.ground(offset(home, 0, 0, 1));
-    await game.place('kiln', kiln);
-    await game.openBlock(kiln, 'kiln');
-    const { slots } = await game.screen();
-    const moveToKiln = async (id: string, slot: number, count: number) => {
-      const source = (await game.inventory()).findIndex((stack) => stack?.id === id);
-      expect(source).toBeGreaterThanOrEqual(0);
-      await game.click(slots[source + 3]);
-      for (let i = 0; i < count; i++) await game.click(slots[slot], 'right');
-      if (await page.evaluate(() => window.__blockcraft!.getInventoryCursor!()))
-        await game.click(slots[source + 3]);
-    };
-    await moveToKiln('coal', 1, 3);
-    for (const [raw, product, count] of [
-      ['raw_iron', 'iron_ingot', 3],
-      ['raw_copper', 'copper_ingot', 7],
-      ['sand', 'glass', 4],
-    ] as const) {
-      await moveToKiln(raw, 0, count);
-      const kilnState = () =>
-        page.evaluate(
-          (p) =>
-            window.__blockcraft!.getBlockEntity!(...p)?.state as {
-              input: { id: string; count: number } | null;
-              output: { id: string; count: number } | null;
-            },
-          kiln,
-        );
-      const loaded = await kilnState();
-      expect((loaded.input?.count ?? 0) + (loaded.output?.count ?? 0), `loaded ${raw}`).toBe(count);
+    const pickaxe = (material: string) => [
+      material,
+      material,
+      material,
+      null,
+      'stick',
+      null,
+      null,
+      'stick',
+      null,
+    ];
+    const sticks = () =>
+      game.craft('stick', [planks, null, null, planks, null, null, null, null, null], 4);
+    await step('03 — Craft planks, Workbench, sticks and wooden pickaxe', async () => {
+      await game.openInventory();
+      await game.craft(planks, ['oak_log', null, null, null], 16, 4);
+      await game.craft('workbench', [planks, planks, planks, planks], 1);
       await game.close();
-      // Leave the Kiln to work while the player looks out of the excavation.
-      const { pos } = await game.player();
-      await game.look(offset(pos, 0.05, 20, 0));
-      await expect
-        .poll(async () => (await kilnState()).output, {
-          ...poll,
-          timeout: 12 * 60_000,
-          intervals: [500, 1000],
-        })
-        .toMatchObject({ id: product, count });
+      workshop = [Math.floor(home[0]) + 1, Math.floor(home[1]), Math.floor(home[2])];
+      await game.place('workbench', workshop);
+      await game.openBlock(workshop, 'crafting');
+      await sticks();
+      await sticks();
+      await game.craft('wooden_pickaxe', pickaxe(planks), 1);
+      await shot('step03-workbench');
+      await game.close();
+    });
+
+    let mineSite: Position;
+    await step('04 — Dig a staircase and craft stone tools and Kiln', async () => {
+      await game.select('wooden_pickaxe');
+      const start = await game.player();
+      const [x, y, z] = start.pos.map(Math.floor) as Position;
+      const axis = await game.page.evaluate(
+        ([x, y, z]) => {
+          const api = window.__blockcraft!;
+          const directions = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ] as const;
+          return (
+            directions.find(
+              ([dx, dz]) =>
+                api.getBlock!(x + dx, y - 1, z + dz).id !== 'air' &&
+                api.getBlock!(x + dx, y, z + dz).id === 'air' &&
+                api.getBlock!(x + dx, y + 1, z + dz).id === 'air',
+            ) ?? null
+          );
+        },
+        [x, y, z] as Position,
+      );
+      expect(axis).not.toBeNull();
+      const [dx, dz] = axis!;
+      let stone = 0;
+      for (let step = 1; stone < 14 && step <= 45; step++) {
+        const next: Position = [x + dx * step, y - step, z + dz * step];
+        for (const height of [2, 1, 0]) {
+          const cell = offset(next, 0, height, 0);
+          const id = await game.mine(cell);
+          if (id === 'stone') stone++;
+        }
+        await game.descend(next);
+        if (stone >= 8 && stone < 11)
+          await game
+            .waitFor('mined cobblestone to enter inventory', () => game.count('cobblestone'))
+            .toBeGreaterThanOrEqual(8);
+      }
+      await game
+        .waitFor('mined cobblestone to enter inventory', () => game.count('cobblestone'))
+        .toBeGreaterThanOrEqual(14);
+      mineSite = (await game.player()).pos;
+      await shot('step04-staircase');
+
+      await game.ground(home);
+      await game.openBlock(workshop, 'crafting');
+      await game.craft('stone_pickaxe', pickaxe('cobblestone'), 1);
+      await game.craft(
+        'kiln',
+        Array.from({ length: 9 }, (_, i) => (i === 4 ? null : 'cobblestone')),
+        1,
+      );
+      await game.craft(
+        'stone_sword',
+        ['cobblestone', null, null, 'cobblestone', null, null, 'stick', null, null],
+        1,
+      );
+      await game.close();
+    });
+
+    await step('05 — Gather coal, iron, copper and sand', async () => {
+      await game.select('stone_pickaxe');
+      let near = mineSite;
+      for (const [ore, drop, count] of [
+        ['coal_ore', 'coal', 3],
+        ['iron_ore', 'raw_iron', 3],
+        ['copper_ore', 'raw_copper', 7],
+      ] as const) {
+        for (let block = 0; block < count; block++) {
+          const target = await game.locate('ore', ore, near);
+          expect(target, ore).not.toBeNull();
+          let at = target!;
+          const p = (await game.player()).pos;
+          const inReach = Math.hypot(...p.map((coord, i) => coord - at[i]!)) <= 3;
+          const sight = inReach ? (await game.target(at)).hit.block : undefined;
+          const visible = sight?.every((coord, i) => coord === at[i]);
+          const exposed = visible ? at : await game.standBy(at, ore);
+          if (exposed) at = exposed;
+          else {
+            await game.surface(at);
+            const top = Math.floor((await game.player()).pos[1]) - 1;
+            for (let y = top; y > at[1]; y--) {
+              const cell: Position = [at[0], y, at[2]];
+              await game.mine(cell);
+              await game
+                .waitFor('landing in ore shaft at Y ' + y, async () => {
+                  const player = await game.player();
+                  return player.onGround && player.pos[1] <= y + 0.1;
+                })
+                .toBe(true);
+            }
+          }
+          const before = await game.count(drop);
+          await game.mine(at, ore);
+          if (before < count) await game.collect(at, drop, before + 1);
+          near = at;
+        }
+        expect(await game.count(drop)).toBeGreaterThanOrEqual(count);
+      }
+      const desert = await game.locate('biome', 'desert', home);
+      expect(desert).not.toBeNull();
+      await game.ground(offset(desert!, 0.5, 1, 0.5));
+      for (let i = 0; i < 4; i++) {
+        const at = await game.findSurface(desert!, 'sand', 24);
+        expect(at).not.toBeNull();
+        const standing = await game.standBy(at!);
+        if (!standing) await game.surface(at!);
+        await game.mine(at!, 'sand');
+        await game.collect(at!, 'sand', i + 1);
+      }
+      await game.openInventory();
+      await shot('step05-materials');
+      await game.close();
+    });
+
+    await step('06 — Smelt iron, copper and sand, then craft an iron pickaxe', async () => {
+      await game.ground(home);
+      const kiln = offset(workshop, 0, 0, 1);
+      await game.ground(offset(home, 0, 0, 1));
+      await game.place('kiln', kiln);
       await game.openBlock(kiln, 'kiln');
-      await game.shiftClick((await game.screen()).slots[2]);
-      expect(await game.count(product)).toBe(count);
-    }
-    await game.close();
-    await game.openBlock(workshop, 'crafting');
-    await game.craft('iron_pickaxe', pickaxe('iron_ingot'), 1);
-    await shot('step06-iron-pickaxe');
-    await game.close();
-  });
+      const { slots } = await game.screen();
+      const moveToKiln = async (id: string, slot: number, count: number) => {
+        const source = (await game.inventory()).findIndex((stack) => stack?.id === id);
+        expect(source).toBeGreaterThanOrEqual(0);
+        await game.click(slots[source + 3]);
+        for (let i = 0; i < count; i++) await game.click(slots[slot], 'right');
+        if (await page.evaluate(() => window.__blockcraft!.getInventoryCursor!()))
+          await game.click(slots[source + 3]);
+      };
+      await moveToKiln('coal', 1, 3);
+      for (const [raw, product, count] of [
+        ['raw_iron', 'iron_ingot', 3],
+        ['raw_copper', 'copper_ingot', 7],
+        ['sand', 'glass', 4],
+      ] as const) {
+        await moveToKiln(raw, 0, count);
+        const kilnState = () =>
+          page.evaluate(
+            (p) =>
+              window.__blockcraft!.getBlockEntity!(...p)?.state as {
+                input: { id: string; count: number } | null;
+                output: { id: string; count: number } | null;
+              },
+            kiln,
+          );
+        const loaded = await kilnState();
+        expect((loaded.input?.count ?? 0) + (loaded.output?.count ?? 0), `loaded ${raw}`).toBe(
+          count,
+        );
+        await game.close();
+        // Leave the Kiln to work while the player looks out of the excavation.
+        const { pos } = await game.player();
+        await game.look(offset(pos, 0.05, 20, 0));
+        await game
+          .waitFor('the kiln output of ' + product, async () => (await kilnState()).output, {
+            ...poll,
+            timeout: 12 * 60_000,
+            intervals: [500, 1000],
+          })
+          .toMatchObject({ id: product, count });
+        await game.openBlock(kiln, 'kiln');
+        await game.shiftClick((await game.screen()).slots[2]);
+        expect(await game.count(product)).toBe(count);
+      }
+      await game.close();
+      await game.openBlock(workshop, 'crafting');
+      await game.craft('iron_pickaxe', pickaxe('iron_ingot'), 1);
+      await shot('step06-iron-pickaxe');
+      await game.close();
+    });
 
-  await test.step('07 — Kill a naturally spawned hostile at night', async () => {
-    await game.select('stone_sword');
-    await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
-    await game.hunt(['hollow', 'skitterer', 'thornling'], home);
-    await shot('step07-hostile');
-  });
+    await step('07 — Kill a naturally spawned hostile at night', async () => {
+      await game.select('stone_sword');
+      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
+      await game.hunt(['hollow', 'skitterer', 'thornling'], home);
+      await shot('step07-hostile');
+    });
 
-  await test.step('08 — Obtain wool, craft a bed and wake in it at morning', async () => {
-    await game.ground(home);
-    for (let kill = 0; kill < 3 && (await game.count('wool')) < 3; kill++) {
-      const before = await game.count('wool');
-      const drop = await game.hunt(['tuftbuck'], home);
-      await game.collect(drop, 'wool', before + 1);
-    }
-    expect(await game.count('wool')).toBeGreaterThanOrEqual(3);
-    await game.ground(home);
-    await game.openBlock(workshop, 'crafting');
-    await game.craft('bed', ['wool', 'wool', 'wool', planks, planks, planks, null, null, null], 1);
-    await game.close();
-    const bed = offset(workshop, 0, 0, -1);
-    await game.ground(offset(home, 0, 0, -1));
-    await game.place('bed', bed);
-    expect((await game.block(bed)).state.part).toBe('foot');
-    await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
-    const worldTime = () => page.evaluate(() => window.__blockcraft!.getWorldTime!());
-    const before = await worldTime();
-    const morning = (Math.floor(before / 24_000) + 1) * 24_000;
-    await game.use(bed, async () => (await worldTime()) >= morning, true, 0.3);
-    await expect.poll(async () => (await game.screen()).name, poll).toBeNull();
-    expect(await worldTime()).toBeGreaterThan(before);
-    expect(await page.evaluate(() => window.__blockcraft!.getTimeOfDay!())).toBeLessThan(1000);
-    const wakeAt = offset(bed, 0.5, 9 / 16, 0.5);
-    expect((await game.player()).spawnPoint).toEqual(wakeAt);
-    const actual = (await game.player()).pos;
-    actual.forEach((value, axis) => expect(value).toBeCloseTo(wakeAt[axis]!, 1));
-    await game.look(center(bed));
-    await shot('step08-bed');
-  });
+    await step('08 — Obtain wool, craft a bed and wake in it at morning', async () => {
+      await game.ground(home);
+      for (let kill = 0; kill < 3 && (await game.count('wool')) < 3; kill++) {
+        const before = await game.count('wool');
+        const drop = await game.hunt(['tuftbuck'], home);
+        await game.collect(drop, 'wool', before + 1);
+      }
+      expect(await game.count('wool')).toBeGreaterThanOrEqual(3);
+      await game.ground(home);
+      await game.openBlock(workshop, 'crafting');
+      await game.craft(
+        'bed',
+        ['wool', 'wool', 'wool', planks, planks, planks, null, null, null],
+        1,
+      );
+      await game.close();
+      const bed = offset(workshop, 0, 0, -1);
+      await game.ground(offset(home, 0, 0, -1));
+      await test.step('Place the bed from the hotbar', async () => {
+        await game.place('bed', bed);
+      });
+      expect((await game.block(bed)).state.part).toBe('foot');
+      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
+      const worldTime = () => page.evaluate(() => window.__blockcraft!.getWorldTime!());
+      const before = await worldTime();
+      const morning = (Math.floor(before / 24_000) + 1) * 24_000;
+      await game.use(bed, async () => (await worldTime()) >= morning, true, 0.3);
+      await game
+        .waitFor('the sleeping overlay to close', async () => (await game.screen()).name)
+        .toBeNull();
+      expect(await worldTime()).toBeGreaterThan(before);
+      expect(await page.evaluate(() => window.__blockcraft!.getTimeOfDay!())).toBeLessThan(1000);
+      const wakeAt = offset(bed, 0.5, 9 / 16, 0.5);
+      expect((await game.player()).spawnPoint).toEqual(wakeAt);
+      const actual = (await game.player()).pos;
+      actual.forEach((value, axis) => expect(value).toBeCloseTo(wakeAt[axis]!, 1));
+      await game.look(center(bed));
+      await shot('step08-bed');
+    });
 
-  let circuit: Position[];
-  const circuitState = () => Promise.all(circuit.map((at) => game.block(at)));
-  await test.step('09 — Build and toggle a lever, trace and lamp circuit', async () => {
-    await game.ground(home);
-    await game.openBlock(workshop, 'crafting');
-    await game.craft(
-      'lever',
-      ['stick', null, null, 'cobblestone', null, null, null, null, null],
-      1,
-    );
-    await game.craft(
-      'copper_trace',
-      ['copper_ingot', 'copper_ingot', 'copper_ingot', null, null, null, null, null, null],
-      8,
-    );
-    await game.craft(
-      'lamp',
-      [
-        'glass',
-        'copper_ingot',
-        'glass',
-        'copper_ingot',
-        null,
-        'copper_ingot',
-        'glass',
-        'copper_ingot',
-        'glass',
-      ],
-      1,
-    );
-    await game.close();
+    let circuit: Position[];
+    const circuitState = () =>
+      page.evaluate(
+        (positions) => positions.map((at) => window.__blockcraft!.getBlock!(...at)),
+        circuit,
+      );
+    await step('09 — Build and toggle a lever, trace and lamp circuit', async () => {
+      await game.ground(home);
+      await game.openBlock(workshop, 'crafting');
+      await game.craft(
+        'lever',
+        ['stick', null, null, 'cobblestone', null, null, null, null, null],
+        1,
+      );
+      await game.craft(
+        'copper_trace',
+        ['copper_ingot', 'copper_ingot', 'copper_ingot', null, null, null, null, null, null],
+        8,
+      );
+      await game.craft(
+        'lamp',
+        [
+          'glass',
+          'copper_ingot',
+          'glass',
+          'copper_ingot',
+          null,
+          'copper_ingot',
+          'glass',
+          'copper_ingot',
+          'glass',
+        ],
+        1,
+      );
+      await game.close();
 
-    circuit = [-1, 0, 1].map((dz) => offset(workshop, 2, 0, dz));
-    const [lever, trace, lamp] = circuit as [Position, Position, Position];
-    await game.ground(offset(home, 2, 0, 0));
-    await game.place('lever', lever);
-    await game.place('copper_trace', trace);
-    await game.place('lamp', lamp);
-    expect((await game.block(lamp)).state.lit).toBe('false');
-    await game.use(lever, async () => (await game.block(lamp)).state.lit, 'true', 0.2);
-    await game.look(center(trace));
-    await shot('step09-circuit');
-  });
+      circuit = [-1, 0, 1].map((dz) => offset(workshop, 2, 0, dz));
+      const [lever, trace, lamp] = circuit as [Position, Position, Position];
+      await game.ground(offset(home, 2, 0, 0));
+      await game.place('lever', lever);
+      await game.place('copper_trace', trace);
+      await game.place('lamp', lamp);
+      expect((await game.block(lamp)).state.lit).toBe('false');
+      await game.use(lever, async () => (await game.block(lamp)).state.lit, 'true', 0.2);
+      await game.look(center(trace));
+      await shot('step09-circuit');
+    });
 
-  await test.step('10 — Save and quit, reload, and check inventory and circuit', async () => {
-    await page.keyboard.press('Escape');
-    await expect.poll(async () => (await game.screen()).name, poll).toBe('pause');
-    const inventory = await game.inventory();
-    const blocks = await circuitState();
-    expect(blocks.map(({ id }) => id)).toEqual(['lever', 'copper_trace', 'lamp']);
-    expect(blocks[2]?.state.lit).toBe('true');
-    await game.click((await game.screen()).saveQuitButton);
-    await expect(singleplayer).toBeVisible({ timeout: 120_000 });
-    await page.reload();
-    await expect(page).toHaveURL(/\?debug=1/);
-    await singleplayer.click();
-    await expect(worldList).toHaveAttribute('aria-label', new RegExp(worldName));
-    await worldList.click({ position: { x: 490, y: 221 } });
-    await expect(worldList).toBeHidden({ timeout: 120_000 });
-    expect(await game.inventory()).toEqual(inventory);
-    await expect.poll(circuitState, poll).toEqual(blocks);
-    await game.look(center(circuit[1]!));
-    await shot('step10-reloaded');
-  });
+    await step('10 — Save and quit, reload, and check inventory and circuit', async () => {
+      await page.keyboard.press('Escape');
+      await game.waitFor('the pause menu', async () => (await game.screen()).name).toBe('pause');
+      const inventory = await game.inventory();
+      const blocks = await circuitState();
+      expect(blocks.map(({ id }) => id)).toEqual(['lever', 'copper_trace', 'lamp']);
+      expect(blocks[2]?.state.lit).toBe('true');
+      await game.click((await game.screen()).saveQuitButton);
+      await expect(singleplayer, 'M23 step 10: return to the main menu after saving').toBeVisible({
+        timeout: 120_000,
+      });
+      await page.reload();
+      await expect(page, 'M23 step 10: the debug URL after reload').toHaveURL(/\?debug=1/);
+      await singleplayer.click();
+      await expect(worldList, 'M23 step 10: the saved world in the world list').toHaveAttribute(
+        'aria-label',
+        new RegExp(worldName),
+      );
+      await worldList.click({ position: { x: 490, y: 221 } });
+      await expect(worldList, 'M23 step 10: the saved world to load').toBeHidden({
+        timeout: 120_000,
+      });
+      expect(await game.inventory()).toEqual(inventory);
+      await game.waitFor('the restored circuit state', circuitState).toEqual(blocks);
+      await game.look(center(circuit[1]!));
+      await shot('step10-reloaded');
+    });
+  } finally {
+    console.log('M23 total', Math.round(performance.now() - started));
+  }
 });
