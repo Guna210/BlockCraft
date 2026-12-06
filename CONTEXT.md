@@ -51,7 +51,7 @@ Done (merged; notes in `progress/`): every SPEC task M00a–M22d (M22d #92, mast
 
 Builder slots: 2 Codex + 1 Claude cloud; 2 Codex at once = smaller Codex model (owner quota). Claude Code cloud builders are fine for fix work (PERF-batch fixes); their permission classifier may block test edits -> owner answers the QUESTION in that session.
 
-Remaining SPEC tasks: M23 (Codex, branch claude/m23, not pushed; local run timed out at step 4 on 2-core) last (+ M23-fix-N). README after M23.
+Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 9203510, CI #442 red: m23 25-min timeout at step 8) last (+ M23-fix-N). README after M23.
 In flight: M23 (Codex).
 Next for owner: M22d prompt when asked. Open perf question: owner to send F3 fps without recording, Task Manager GPU 3D %, chrome://gpu GL_RENDERER line (ANGLE backend), to decide on any PERF-2.
 
@@ -107,7 +107,6 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
   - M07a: water isn't replaceable for placement (revisit with buckets).
 
 ## Log (oldest first; keep the last 20)
-- 2026-11-19: Codex opened #89 (M22b) and #90 (M22c), both CI green. Gave two Sonnet reviewer prompts; merge order #89 then #90 with conflict follow-up.
 - 2026-11-19: Owner rejected #89 LOD visuals (smooth low-poly). Proposed blocky stair-stepped LOD + detail rings (1/2/4 block) + real textures + matching water; owner leaning yes, fix prompt not yet given. Owner sent RD32 Chrome trace: draw-submission bound (see Perf). Recommend batching task right after #89/#90.
 - 2026-11-19: #89 and #90 reviews: both CHANGES NEEDED (small). Gave both fix prompts with conditional merge-integration step.
 - 2026-11-19: #89 round-2 review PASS. Told owner to merge #89 after head CI finishes; #90 then does the integration.
@@ -127,3 +126,4 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
 - 2026-11-27: #92 Sonnet review round 1 PASS, no blocking. Checked handoff: cites run #439 on 86d6deb (last code commit, 54x4 verified by me), head 3fb86a4 docs-only, #440 green. injectFault gated by if(debug). Recommended merge; M23 next.
 - 2026-11-27: Owner merged M22d #92 (master a971dd6). Gave M23 prompt: debug allowed = teleport/look/input/setTimeOfDay/locate/read-only getters only (no giveItem/setBlock/spawn/spawning toggle); circuit needs 7 copper ingots + 4 glass (mine copper ore + sand); 3x proof = local --repeat-each=3 --retries=0 + CI m23 not flaky; target <=15 min on CI (shard limit 90, shard 4 ~58).
 - 2026-11-27: M23 QUESTION (2-core run hit 15-min test timeout at step 4). Decided: test.setTimeout CI ? 25 min : 60 min; one full local pass (retries 0) at gate; 3-in-a-row proof moved to CI = owner re-runs the m23 shard job twice after the first green run, m23 passed with 0 retries each time. Codex fixed 2 UI defects (false double-click returning ingredients, duplicate Workbench hitboxes) + bed wake position.
+- 2026-12-06: #93 Verify #442 (9203510): shards 1-3 green (55/53+1 flaky m08b lava/54); shard 4 failed at 84 min: m23 hit 25-min CI timeout in step 8 (bed placement), retries 0 by design; flaky m18b-settings:92 + m21c-world (known). Artifacts expired. Decided: speed up playthrough first (RD 4 + particles/clouds off via the in-game Settings UI by clicks, per-step duration logs, diagnose step-8 stall); no harness change yet; if shard 4 still >75 min after speedup, owner decides on shard timeout/shard count (harness-change label).
