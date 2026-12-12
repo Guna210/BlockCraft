@@ -51,7 +51,7 @@ Done (merged; notes in `progress/`): every SPEC task M00a–M22d (M22d #92, mast
 
 Builder slots: 2 Codex + 1 Claude cloud; 2 Codex at once = smaller Codex model (owner quota). Claude Code cloud builders are fine for fix work (PERF-batch fixes); their permission classifier may block test edits -> owner answers the QUESTION in that session.
 
-Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, Verify #443 green; 3x proof = owner reruns shard 4 job twice; reviewer started) last (+ M23-fix-N). README after M23.
+Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, Verify #443 green; review r1 CHANGES NEEDED (session_0155bUSBdK19temN89zJBbUY); reruns on hold until fix head) last (+ M23-fix-N). README after M23.
 In flight: M23 (Codex).
 Next for owner: M22d prompt when asked. Open perf question: owner to send F3 fps without recording, Task Manager GPU 3D %, chrome://gpu GL_RENDERER line (ANGLE backend), to decide on any PERF-2.
 
@@ -107,7 +107,6 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
   - M07a: water isn't replaceable for placement (revisit with buckets).
 
 ## Log (oldest first; keep the last 20)
-- 2026-11-19: #89 and #90 reviews: both CHANGES NEEDED (small). Gave both fix prompts with conditional merge-integration step.
 - 2026-11-19: #89 round-2 review PASS. Told owner to merge #89 after head CI finishes; #90 then does the integration.
 - 2026-11-19: Owner merged #89 (M22b) -> master 964719c. #90 red only m02:54 on docs commit; gave #90 merge/integration prompt.
 - 2026-11-19: #90 round-2 review PASS; ready for owner merge. Then only M22d left in M22, then M23.
@@ -127,3 +126,4 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
 - 2026-11-27: M23 QUESTION (2-core run hit 15-min test timeout at step 4). Decided: test.setTimeout CI ? 25 min : 60 min; one full local pass (retries 0) at gate; 3-in-a-row proof moved to CI = owner re-runs the m23 shard job twice after the first green run, m23 passed with 0 retries each time. Codex fixed 2 UI defects (false double-click returning ingredients, duplicate Workbench hitboxes) + bed wake position.
 - 2026-12-06: #93 Verify #442 (9203510): shards 1-3 green (55/53+1 flaky m08b lava/54); shard 4 failed at 84 min: m23 hit 25-min CI timeout in step 8 (bed placement), retries 0 by design; flaky m18b-settings:92 + m21c-world (known). Artifacts expired. Decided: speed up playthrough first (RD 4 + particles/clouds off via the in-game Settings UI by clicks, per-step duration logs, diagnose step-8 stall); no harness change yet; if shard 4 still >75 min after speedup, owner decides on shard timeout/shard count (harness-change label).
 - 2026-12-12: #93 speedup: Verify #443 (run 47619072507) green on 8de5ab7: 55/54/54/53+1 flaky (m18b-settings:92 known); shard durations 20/5/15/44.5 min; m23 12.3 min (steps ms: 35k/60k/24k/172k/144k/184k/17k/51k/38k/16k). Harness Guard #337 startup_failure (no harness files changed; Codex's next push retriggers it). Risk: local verify:quick hit queueSerial WebGL warning after step 10 (PERF-batch lesson); watch the reruns.
+- 2026-12-12: #93 review r1 CHANGES NEEDED: blocking = progress/M23.md step05 narrative says 9 copper, PNG shows 17. Elevated to required: player health falls to ~1 heart by step 10 (death = flake risk for 3x; diagnose damage source, move steps 9-10 to a safe lit surface spot via teleport / fight attackers, never heal via debug, add health guard assertions); step09 PNG shows lamp unlit (wait for remesh before shot). Docs: step07 wording, stale 15-min line, Status value, record #443. Owner told to hold shard-4 reruns until the fix head is green.
