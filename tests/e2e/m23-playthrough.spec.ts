@@ -9,6 +9,8 @@ type Rect = { x: number; y: number; w: number; h: number };
 const poll = { timeout: 30_000, intervals: [100, 200, 400] };
 const seed = 'blockcraft-test-seed-42';
 const worldName = 'M23 Survival';
+const healthFloor = 12;
+const hostileTypes = ['hollow', 'skitterer'];
 const center = ([x, y, z]: Position): Position => [x + 0.5, y + 0.5, z + 0.5];
 const offset = ([x, y, z]: Position, dx: number, dy: number, dz: number): Position => [
   x + dx,
@@ -56,6 +58,77 @@ class Survival {
 
   player() {
     return this.page.evaluate(() => window.__blockcraft!.getPlayer!());
+  }
+
+  async healthReport(checkpoint: string) {
+    const report = await this.bounded(
+      'health and surroundings at ' + checkpoint,
+      this.page.evaluate(() => {
+        const api = window.__blockcraft!;
+        const { pos, vel, onGround, health, hunger, burning, inFluid, air } = api.getPlayer!();
+        const [x, y, z] = pos.map(Math.floor) as Position;
+        return {
+          health,
+          hunger,
+          burning,
+          inFluid,
+          air,
+          pos,
+          vel,
+          onGround,
+          blocks: [-1, 0, 1, 2].map((dy) => api.getBlock!(x, y + dy, z).id),
+          sky: api.getLight!(x, y + 1, z).sky,
+          nearby: api.getEntities!({ radius: 8 }).flatMap((entity) => {
+            if (entity.type === 'item' || !('health' in entity)) return [];
+            const { id, type, state, health, pos: entityPos } = entity;
+            return [
+              {
+                id,
+                type,
+                state,
+                health,
+                pos: entityPos,
+              },
+            ];
+          }),
+        };
+      }),
+    );
+    console.log('M23 health step ' + this.step + ' ' + checkpoint, JSON.stringify(report));
+  }
+
+  async assertSafeHealth() {
+    await this.waitFor(
+      'health of at least six hearts',
+      async () => (await this.player()).health,
+    ).toBeGreaterThanOrEqual(healthFloor);
+  }
+
+  async waitForRenderedCircuit() {
+    let settledFrame: number | undefined;
+    await this.waitFor(
+      'circuit remesh, upload and two rendered frames',
+      () =>
+        this.page
+          .evaluate(() => {
+            const api = window.__blockcraft!;
+            const { lightQueued, lightRunning, meshQueued, meshRunning, uploadsDeferred } =
+              api.getStreamingStats!();
+            return {
+              pending: lightQueued + lightRunning + meshQueued + meshRunning + uploadsDeferred,
+              frames: api.getFrameStats!().frames,
+            };
+          })
+          .then(({ pending, frames }) => {
+            if (pending !== 0) {
+              settledFrame = undefined;
+              return false;
+            }
+            settledFrame ??= frames;
+            return frames >= settledFrame + 2;
+          }),
+      { ...poll, timeout: 120_000 },
+    ).toBe(true);
   }
 
   screen(reason = 'screen snapshot') {
@@ -258,15 +331,20 @@ class Survival {
   }
 
   async close() {
-    const { name, closeButton } = await this.screen('screen snapshot before Close');
-    await this.bounded('clicking the ' + name + ' close button', this.click(closeButton));
+    await this.bounded('closing the open panel with Escape', this.page.keyboard.press('Escape'));
     await this.waitFor(
-      name + ' to close after its close button was clicked',
+      'the open panel to close after Escape',
       async () => (await this.screen()).name,
     ).toBeNull();
   }
 
-  async craft(result: string, ingredients: Array<string | null>, amount: number, copies = 1) {
+  async craft(
+    result: string,
+    ingredients: Array<string | null>,
+    amount: number,
+    copies = 1,
+    hotbarSpare?: string,
+  ) {
     const before = await this.count(result);
     const screen = await this.screen();
     expect(screen.craftingSlots.length).toBe(ingredients.length);
@@ -293,12 +371,14 @@ class Survival {
         expect((await this.inventory())[source]).toMatchObject({ ...rest });
       }
     }
-    if (result === 'stone_sword' || result === 'bed') {
+    if (result === 'stone_sword' || result === 'bed' || hotbarSpare) {
       // Put the single result in reach while the Workbench is already open.
       const stock = await this.inventory();
       const hotbar = stock.slice(0, 9);
       const empty = hotbar.findIndex((stack) => !stack);
-      const spare = hotbar.findIndex((stack) => stack?.id === 'dirt' || stack?.id === 'flint');
+      const spare = hotbar.findIndex((stack) =>
+        hotbarSpare ? stack?.id === hotbarSpare : stack?.id === 'dirt' || stack?.id === 'flint',
+      );
       const target = empty >= 0 ? empty : spare >= 0 ? spare : 8;
       await this.click(screen.outputSlot);
       await this.click(screen.slots[inventoryOffset + target]);
@@ -532,101 +612,191 @@ class Survival {
     return null;
   }
 
-  async clearing(near: Position) {
-    const at = await this.page.evaluate(([px, , pz]) => {
-      const api = window.__blockcraft!;
-      const [x, z] = [Math.floor(px), Math.floor(pz)];
-      for (let r = 0; r <= 30; r++) {
-        for (let dx = -r; dx <= r; dx++) {
-          for (let dz = -r; dz <= r; dz++) {
-            if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-            const [bx, bz] = [x + dx, z + dz];
-            const top = api.getHeight!(bx, bz);
-            if (top < 1) continue;
-            const clear = (ox: number, oz: number) =>
-              ['grass_block', 'dirt', 'stone'].includes(api.getBlock!(bx + ox, top, bz + oz).id) &&
-              [1, 2].every((dy) => api.getBlock!(bx + ox, top + dy, bz + oz).id === 'air');
-            if (
-              [
-                [-1, 0],
-                [0, 0],
-                [0, -1],
-                [0, 1],
-                [1, 0],
-                [1, 1],
-                [1, -1],
-                [2, -1],
-                [2, 0],
-                [3, -1],
-                [3, 0],
-                [3, 1],
-              ].every(([ox, oz]) => clear(ox!, oz!))
-            )
-              return [bx + 0.5, top + 1, bz + 0.5] as Position;
+  async clearing(near: Position, minDistance = 0) {
+    const at = await this.page.evaluate(
+      ({ near: [px, , pz], minDistance }) => {
+        const api = window.__blockcraft!;
+        const [x, z] = [Math.floor(px), Math.floor(pz)];
+        for (let r = minDistance; r <= minDistance + 30; r++) {
+          for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+              if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+              const [bx, bz] = [x + dx, z + dz];
+              const top = api.getHeight!(bx, bz);
+              if (top < 1) continue;
+              const clear = (ox: number, oz: number) =>
+                ['grass_block', 'dirt', 'stone'].includes(
+                  api.getBlock!(bx + ox, top, bz + oz).id,
+                ) &&
+                [1, 2].every((dy) => api.getBlock!(bx + ox, top + dy, bz + oz).id === 'air') &&
+                (minDistance === 0 ||
+                  (api.getHeight!(bx + ox, bz + oz) === top &&
+                    api.getLight!(bx + ox, top + 1, bz + oz).sky === 15));
+              if (
+                [
+                  [-1, 0],
+                  [0, 0],
+                  [0, -1],
+                  [0, 1],
+                  [1, 0],
+                  [1, 1],
+                  [1, -1],
+                  [2, -1],
+                  [2, 0],
+                  [3, -1],
+                  [3, 0],
+                  [3, 1],
+                ].every(([ox, oz]) => clear(ox!, oz!))
+              )
+                return [bx + 0.5, top + 1, bz + 0.5] as Position;
+            }
           }
         }
-      }
-      return null;
-    }, near);
+        return null;
+      },
+      { near, minDistance },
+    );
     expect(at, 'open, level ground for the Workbench, bed and circuit').not.toBeNull();
     await this.ground(at!);
     return at!;
   }
 
-  async entities(types: string[]) {
-    return this.page.evaluate(
-      (types) =>
-        window.__blockcraft!.getEntities!().filter(
-          (e): e is Target => 'health' in e && types.includes(e.type),
-        ),
-      types,
-    );
-  }
-
   async hunt(types: string[], retreat: Position) {
-    let target: Target | undefined;
+    const candidates = () =>
+      this.page.evaluate((types) => {
+        const api = window.__blockcraft!;
+        const player = api.getPlayer!();
+        return api.getEntities!()
+          .flatMap((mob) => {
+            if (!('health' in mob) || !types.includes(mob.type) || mob.state !== 'alive') return [];
+            const [x, y, z] = mob.pos;
+            for (const [dx, dz] of [
+              [-1.4, 0],
+              [1.4, 0],
+              [0, -1.4],
+              [0, 1.4],
+            ]) {
+              const sx = Math.floor(x + dx!);
+              const sz = Math.floor(z + dz!);
+              const sy = Math.floor(y);
+              const block = (dy: number) => api.getBlock!(sx, sy + dy, sz).id;
+              if (
+                block(0) === 'air' &&
+                block(1) === 'air' &&
+                !['air', 'water', 'lava', 'fire', 'cactus'].includes(block(-1))
+              ) {
+                const stand: Position = [sx + 0.5, sy, sz + 0.5];
+                return [
+                  {
+                    id: mob.id,
+                    type: mob.type,
+                    stand,
+                    distance: Math.hypot(
+                      ...mob.pos.map((value, axis) => value - player.pos[axis]!),
+                    ),
+                  },
+                ];
+              }
+            }
+            return [];
+          })
+          .sort((a, b) => a.distance - b.distance);
+      }, types);
+    let target: Awaited<ReturnType<typeof candidates>>[number] | undefined;
     await this.waitFor(
-      'natural spawn of ' + types.join(', '),
+      'natural spawn with safe footing for ' + types.join(', '),
       async () => {
-        target = (await this.entities(types)).find((e) => e.state === 'alive' && e.health > 0);
+        [target] = await candidates();
         return Boolean(target);
       },
       { ...poll, timeout: 60_000 },
     ).toBe(true);
-    const { id } = target!;
+    const { id, stand } = target!;
     const attack = await this.bounded(
       'fight with ' + target!.type,
       this.page.evaluate(
-        ({ id, retreat }) => {
+        ({ id, stand, retreat, healthFloor }) => {
           const api = window.__blockcraft!;
           const find = () =>
             api.getEntities!().find((e): e is Target => 'health' in e && e.id === id);
           const initial = find()!;
+          api.teleport!(...stand);
           let hits = 0;
           let lastHealth = initial.health;
           let lastSwing = -Infinity;
           const start = performance.now();
-          return new Promise<{ hits: number; killed: boolean; pos: Position }>((resolve) => {
+          let lastPlayerHealth = api.getPlayer!().health;
+          const damage: Array<{
+            from: number;
+            to: number;
+            pos: Position;
+            burning: boolean;
+            inFluid: string | null;
+            head: string;
+            mobDistance: number | null;
+            mobTarget: ReturnType<NonNullable<typeof api.getEntityAI>>['target'] | null;
+          }> = [];
+          return new Promise<{
+            hits: number;
+            killed: boolean;
+            pos: Position;
+            damage: typeof damage;
+          }>((resolve) => {
             const swing = (now: number) => {
               api.input!('attack', false);
               const mob = find();
               const player = api.getPlayer!();
+              if (player.health < lastPlayerHealth) {
+                const [x, , z] = player.pos.map(Math.floor) as Position;
+                damage.push({
+                  from: lastPlayerHealth,
+                  to: player.health,
+                  pos: player.pos,
+                  burning: player.burning,
+                  inFluid: player.inFluid,
+                  head: api.getBlock!(x, Math.floor(player.pos[1] + 1.62), z).id,
+                  mobDistance: mob
+                    ? Math.hypot(...mob.pos.map((v, axis) => v - player.pos[axis]!))
+                    : null,
+                  mobTarget: mob?.state === 'alive' ? (api.getEntityAI!(id)?.target ?? null) : null,
+                });
+              }
+              lastPlayerHealth = player.health;
               if (mob && mob.health < lastHealth) hits++;
               if (mob && mob.state === 'dying') {
-                resolve({ hits, killed: true, pos: mob.pos });
+                resolve({ hits, killed: true, pos: mob.pos, damage });
                 return;
               }
-              if (!mob || player.health <= 8 || now - start > 120_000) {
+              if (!mob || player.health <= healthFloor || now - start > 120_000) {
                 api.teleport!(...retreat);
-                resolve({ hits, killed: false, pos: player.pos });
+                resolve({ hits, killed: false, pos: player.pos, damage });
                 return;
               }
               lastHealth = mob.health;
               const tick = api.getWorldTime!();
               if (tick - lastSwing >= 12) {
                 const [x, y, z] = mob.pos;
-                if (Math.hypot(x - player.pos[0], z - player.pos[2]) > 2)
-                  api.teleport!(x - 1.4, y, z);
+                if (Math.hypot(x - player.pos[0], z - player.pos[2]) > 2) {
+                  for (const [dx, dz] of [
+                    [-1.4, 0],
+                    [1.4, 0],
+                    [0, -1.4],
+                    [0, 1.4],
+                  ]) {
+                    const sx = Math.floor(x + dx!);
+                    const sz = Math.floor(z + dz!);
+                    const sy = Math.floor(y);
+                    const block = (dy: number) => api.getBlock!(sx, sy + dy, sz).id;
+                    if (
+                      block(0) === 'air' &&
+                      block(1) === 'air' &&
+                      !['air', 'water', 'lava', 'fire', 'cactus'].includes(block(-1))
+                    ) {
+                      api.teleport!(sx + 0.5, sy, sz + 0.5);
+                      break;
+                    }
+                  }
+                }
                 const [px, py, pz] = api.getPlayer!().pos;
                 api.look!(
                   Math.atan2(z - pz, x - px),
@@ -640,10 +810,11 @@ class Survival {
             requestAnimationFrame(swing);
           });
         },
-        { id, retreat },
+        { id, stand, retreat, healthFloor },
       ),
       125_000,
     );
+    console.log('M23 fight step ' + this.step + ' ' + target!.type, JSON.stringify(attack.damage));
     expect(attack.hits, 'the sword damaged the selected creature').toBeGreaterThan(0);
     expect(attack.killed, 'the damage sequence put that creature into its death animation').toBe(
       true,
@@ -668,7 +839,16 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     game.step = name.slice(0, 2);
     const start = performance.now();
     try {
-      await test.step(name, work);
+      await test.step(name, async () => {
+        await work();
+        await game.healthReport('end');
+        if (Number(game.step) >= 7) await game.assertSafeHealth();
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new Error('M23 step ' + name + ': ' + error.message, { cause: error });
+      }
+      throw error;
     } finally {
       console.log('M23 step ' + game.step, Math.round(performance.now() - start));
     }
@@ -735,6 +915,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     });
 
     let home: Position;
+    let camp: Position;
     let workshop: Position;
     let planks: string;
     await step('02 — Find a forest and harvest four logs', async () => {
@@ -982,19 +1163,25 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     await step('07 — Kill a naturally spawned hostile at night', async () => {
       await game.select('stone_sword');
       await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
-      await game.hunt(['hollow', 'skitterer', 'thornling'], home);
+      await game.hunt(hostileTypes, home);
+      await game.healthReport('after combat');
       await shot('step07-hostile');
+      camp = await game.clearing(home, 24);
     });
 
     await step('08 — Obtain wool, craft a bed and wake in it at morning', async () => {
-      await game.ground(home);
+      // Gather wool in daylight before bringing the Workbench to the clearing.
+      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
+      await game.ground(camp);
       for (let kill = 0; kill < 3 && (await game.count('wool')) < 3; kill++) {
         const before = await game.count('wool');
-        const drop = await game.hunt(['tuftbuck'], home);
+        const drop = await game.hunt(['tuftbuck'], camp);
         await game.collect(drop, 'wool', before + 1);
+        await game.healthReport('after wool pickup ' + (kill + 1));
       }
       expect(await game.count('wool')).toBeGreaterThanOrEqual(3);
       await game.ground(home);
+      await game.healthReport('at the original Workbench');
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'bed',
@@ -1002,8 +1189,9 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
         1,
       );
       await game.close();
-      const bed = offset(workshop, 0, 0, -1);
-      await game.ground(offset(home, 0, 0, -1));
+      const campAnchor: Position = camp.map(Math.floor) as Position;
+      const bed = offset(campAnchor, 1, 0, -1);
+      await game.ground(offset(camp, 0, 0, -1));
       await test.step('Place the bed from the hotbar', async () => {
         await game.place('bed', bed);
       });
@@ -1022,6 +1210,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
       expect((await game.player()).spawnPoint).toEqual(wakeAt);
       const actual = (await game.player()).pos;
       actual.forEach((value, axis) => expect(value).toBeCloseTo(wakeAt[axis]!, 1));
+      await game.healthReport('after waking');
       await game.look(center(bed));
       await shot('step08-bed');
     });
@@ -1033,17 +1222,22 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
         circuit,
       );
     await step('09 — Build and toggle a lever, trace and lamp circuit', async () => {
+      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
       await game.ground(home);
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'lever',
         ['stick', null, null, 'cobblestone', null, null, null, null, null],
         1,
+        1,
+        'wooden_pickaxe',
       );
       await game.craft(
         'copper_trace',
         ['copper_ingot', 'copper_ingot', 'copper_ingot', null, null, null, null, null, null],
         8,
+        1,
+        'stone_pickaxe',
       );
       await game.craft(
         'lamp',
@@ -1059,18 +1253,22 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
           'glass',
         ],
         1,
+        1,
+        'dirt',
       );
       await game.close();
 
-      circuit = [-1, 0, 1].map((dz) => offset(workshop, 2, 0, dz));
+      const campAnchor: Position = camp.map(Math.floor) as Position;
+      circuit = [-1, 0, 1].map((dz) => offset(campAnchor, 3, 0, dz));
       const [lever, trace, lamp] = circuit as [Position, Position, Position];
-      await game.ground(offset(home, 2, 0, 0));
+      await game.ground(offset(camp, 2, 0, 0));
       await game.place('lever', lever);
       await game.place('copper_trace', trace);
       await game.place('lamp', lamp);
       expect((await game.block(lamp)).state.lit).toBe('false');
       await game.use(lever, async () => (await game.block(lamp)).state.lit, 'true', 0.2);
       await game.look(center(trace));
+      await game.waitForRenderedCircuit();
       await shot('step09-circuit');
     });
 
@@ -1099,6 +1297,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
       expect(await game.inventory()).toEqual(inventory);
       await game.waitFor('the restored circuit state', circuitState).toEqual(blocks);
       await game.look(center(circuit[1]!));
+      await game.waitForRenderedCircuit();
       await shot('step10-reloaded');
     });
   } finally {

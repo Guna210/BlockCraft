@@ -8,9 +8,9 @@
 4. Aim at the next staircase cell, mine the blocks in the way and walk into the excavated step. Count collected cobblestone as well as checking that the player reaches the lower steps.
 5. Locate ore and look for a standable adjacent cell with a confirmed raycast. Search for exposed ore near the located deposit when its face is buried. Where the ore is buried, mine down from the surface. Locate Desert, find sand in the loaded terrain and mine it by holding attack.
 6. Place the Kiln beside the Workbench. Move fuel and measured batches through the Kiln's visible slots and wait for each output before collecting it and crafting the iron pickaxe.
-7. Skip to night, find a living hostile in the natural entity population, close the distance and track its health through sword swings. Retreat by teleport if health gets low.
-8. Query living Tuftbucks and use sword attacks to obtain three wool. Place and use a crafted bed, then compare world time, respawn position and the player's position.
-9. Craft, place and toggle a floor lever, adjacent trace and lamp. Verify the lamp transitions from unlit to lit.
+7. Skip to night, find a living Hollow or Skitterer in the natural entity population and look for a nearby approach cell with solid footing and two blocks of headroom. Close the distance and track its health through sword swings. Retreat by teleport if health gets low.
+8. Query living Tuftbucks in daylight and use sword attacks to obtain three wool. Craft the bed at the original daylight Workbench. Place it at a second, level clearing with direct sky light away from the staircase, sleep, and compare world time, respawn position and the player's position.
+9. Craft a floor lever, copper trace and lamp at the daylight Workbench and put them directly into the hotbar. Place and toggle them in the new clearing in daylight. Verify the lamp transitions from unlit to lit.
 10. Take an inventory and circuit snapshot before using Save & Quit. Reload the same debug URL, select the saved world from the world list, and compare the restored state.
 
 The debug API is limited to input and look, teleport, time skips, locate and read-only queries. Inventory movement, crafting output, Kiln slots, world creation and saving use mouse or keyboard actions. Item grants, block edits, explicit entity spawns, spawning toggles, vitals changes, difficulty changes, weather changes and manual tick advancement are outside this playthrough.
@@ -24,7 +24,7 @@ The debug API is limited to input and look, teleport, time skips, locate and rea
 
 ## Waiting
 
-Poll for UI screens, block edits, ground contact, pickups, the Kiln's output, and persisted blocks. Each poll includes the step and the condition it waits for. A Node-side deadline bounds individual browser responses, including the screen snapshot after clicking Close. Mining verifies the ray and holds attack in a single browser call. Staircase movement releases forward on the frame the player lands on the tread. Both use browser-side deadlines, as does combat. The Workbench output places the sword and bed directly into the hotbar, swapping a stack into storage when needed. Log elapsed milliseconds for every step and the total, including failures. Capture each step through the shared fixture so console and rendering checks apply throughout the run.
+Poll for UI screens, block edits, ground contact, pickups, the Kiln's output, and persisted blocks. Each poll includes the step and the condition it waits for. A Node-side deadline bounds individual browser responses. Use Escape to close panels and poll until the screen is closed. Mining verifies the ray and holds attack in a single browser call. Staircase movement releases forward on the frame the player lands on the tread. Both use browser-side deadlines, as does combat. The Workbench output places the sword and bed directly into the hotbar, swapping a stack into storage when needed. Log elapsed milliseconds for every step and the total, including failures. Capture each step through the shared fixture so console and rendering checks apply throughout the run. The circuit screenshots wait for lighting and mesh work and deferred uploads to drain, followed by two rendered frames. Log each step’s health, terrain, light and nearby entities using read-only getters. Steps 7 through 10 require at least six hearts. Damage during combat is logged with the mob’s distance and target, plus the player’s position, head block, burning and fluid status.
 
 ## Defects
 
@@ -36,6 +36,6 @@ The Workbench previously registered the original inventory hitboxes first and th
 
 ## Verification
 
-The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes. The publish gate requires one complete local Playwright pass with zero retries, all ten reviewed screenshots and the M23 quick verification evidence. Follow-up changes are verified by one complete local no-retry pass with step timings and PR Verify.
+The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes. The publish gate requires one complete local Playwright pass with zero retries, all ten reviewed screenshots and the M23 quick verification evidence. For review round 1, the owner directed that typecheck, lint, placeholders and unit tests run locally, with PR Verify providing the playthrough and step timings.
 
 After the first green Verify run on the PR head, the owner reruns the shard containing M23 twice. All three executions must pass M23 with zero retries. Record the run and job IDs and the M23 duration for each execution in the handoff before marking the PR verified.
