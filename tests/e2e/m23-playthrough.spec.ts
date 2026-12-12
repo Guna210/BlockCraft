@@ -11,6 +11,7 @@ const seed = 'blockcraft-test-seed-42';
 const worldName = 'M23 Survival';
 const healthFloor = 12;
 const hostileTypes = ['skitterer', 'hollow'];
+const shank = 'raw_tuftbuck_shank';
 const center = ([x, y, z]: Position): Position => [x + 0.5, y + 0.5, z + 0.5];
 const offset = ([x, y, z]: Position, dx: number, dy: number, dz: number): Position => [
   x + dx,
@@ -612,16 +613,27 @@ class Survival {
     return null;
   }
 
-  async clearing(near: Position, minDistance = 0) {
+  async clearing(near: Position, minDistance = 0, fight?: Position) {
     const at = await this.page.evaluate(
-      ({ near: [px, , pz], minDistance }) => {
+      ({ near: [px, , pz], minDistance, fight }) => {
         const api = window.__blockcraft!;
+        const hazards = fight
+          ? api.getEntities!()
+              .filter(
+                ({ type, state }) =>
+                  state === 'alive' &&
+                  ['hollow', 'skitterer', 'thornling', 'sporeburst', 'spore_cloud'].includes(type),
+              )
+              .map(({ pos }) => pos)
+              .concat([fight])
+          : [];
         const [x, z] = [Math.floor(px), Math.floor(pz)];
         for (let r = minDistance; r <= minDistance + 30; r++) {
           for (let dx = -r; dx <= r; dx++) {
             for (let dz = -r; dz <= r; dz++) {
               if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
               const [bx, bz] = [x + dx, z + dz];
+              if (hazards.some(([hx, , hz]) => Math.hypot(bx - hx, bz - hz) < 18)) continue;
               const top = api.getHeight!(bx, bz);
               if (top < 1) continue;
               const clear = (ox: number, oz: number) =>
@@ -654,11 +666,24 @@ class Survival {
         }
         return null;
       },
-      { near, minDistance },
+      { near, minDistance, fight },
     );
     expect(at, 'open, level ground for the Workbench, bed and circuit').not.toBeNull();
     await this.ground(at!);
     return at!;
+  }
+
+  async eatShank() {
+    const before = await this.count(shank);
+    await this.select(shank);
+    const { pos } = await this.player();
+    await this.look(offset(pos, 0.05, 20, 0));
+    await this.input('use', true);
+    try {
+      await this.waitFor('eating a Tuftbuck shank', () => this.count(shank)).toBeLessThan(before);
+    } finally {
+      await this.input('use', false);
+    }
   }
 
   async hunt(types: string[], retreat: Position, woundedId?: number): Promise<Position> {
@@ -949,6 +974,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
 
     let home: Position;
     let camp: Position;
+    let fightSite: Position;
     let workshop: Position;
     let planks: string;
     await step('02 — Find a forest and harvest four logs', async () => {
@@ -1196,25 +1222,31 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     await step('07 — Kill a naturally spawned hostile at night', async () => {
       await game.select('stone_sword');
       await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
-      await game.hunt(hostileTypes, home);
+      fightSite = await game.hunt(hostileTypes, home);
       await game.healthReport('after combat');
       await shot('step07-hostile');
-      camp = await game.clearing(home, 24);
+      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
+      await game.ground(home);
     });
 
     await step('08 — Obtain wool, craft a bed and wake in it at morning', async () => {
       // Gather wool in daylight before bringing the Workbench to the clearing.
-      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
-      await game.ground(camp);
       for (let kill = 0; kill < 3 && (await game.count('wool')) < 3; kill++) {
         const before = await game.count('wool');
-        const drop = await game.hunt(['tuftbuck'], camp);
+        const meat = await game.count(shank);
+        const drop = await game.hunt(['tuftbuck'], home);
         await game.collect(drop, 'wool', before + 1);
+        await game.collect(drop, shank, meat + 1);
         await game.healthReport('after wool pickup ' + (kill + 1));
       }
       expect(await game.count('wool')).toBeGreaterThanOrEqual(3);
       await game.ground(home);
       await game.healthReport('at the original Workbench');
+      const player = await game.player();
+      if (player.health < 16 && player.hunger < 20) {
+        await game.eatShank();
+        if ((await game.player()).hunger < 20) await game.eatShank();
+      }
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'bed',
@@ -1222,6 +1254,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
         1,
       );
       await game.close();
+      camp = await game.clearing(home, 24, fightSite);
       const campAnchor: Position = camp.map(Math.floor) as Position;
       const bed = offset(campAnchor, 1, 0, -1);
       await game.ground(offset(camp, 0, 0, -1));
@@ -1257,6 +1290,10 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     await step('09 — Build and toggle a lever, trace and lamp circuit', async () => {
       await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
       await game.ground(home);
+      await game.healthReport('before circuit crafting');
+      const player = await game.player();
+      if (player.health < 16 && player.hunger < 20 && (await game.count(shank)) > 0)
+        await game.eatShank();
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'lever',
@@ -1295,12 +1332,14 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
       circuit = [-1, 0, 1].map((dz) => offset(campAnchor, 3, 0, dz));
       const [lever, trace, lamp] = circuit as [Position, Position, Position];
       await game.ground(offset(camp, 2, 0, 0));
+      await game.healthReport('before circuit placement');
       await game.place('lever', lever);
       await game.place('copper_trace', trace);
       await game.place('lamp', lamp);
       expect((await game.block(lamp)).state.lit).toBe('false');
       await game.use(lever, async () => (await game.block(lamp)).state.lit, 'true', 0.2);
       await game.look(center(trace));
+      await game.healthReport('after circuit activation');
       await game.waitForRenderedCircuit();
       await shot('step09-circuit');
     });
