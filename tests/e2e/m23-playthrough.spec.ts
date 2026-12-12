@@ -10,7 +10,7 @@ const poll = { timeout: 30_000, intervals: [100, 200, 400] };
 const seed = 'blockcraft-test-seed-42';
 const worldName = 'M23 Survival';
 const healthFloor = 12;
-const hostileTypes = ['hollow', 'skitterer'];
+const hostileTypes = ['skitterer', 'hollow'];
 const center = ([x, y, z]: Position): Position => [x + 0.5, y + 0.5, z + 0.5];
 const offset = ([x, y, z]: Position, dx: number, dy: number, dz: number): Position => [
   x + dx,
@@ -661,47 +661,58 @@ class Survival {
     return at!;
   }
 
-  async hunt(types: string[], retreat: Position) {
+  async hunt(types: string[], retreat: Position, woundedId?: number): Promise<Position> {
+    const spacing = types === hostileTypes ? 2.4 : 1.4;
     const candidates = () =>
-      this.page.evaluate((types) => {
-        const api = window.__blockcraft!;
-        const player = api.getPlayer!();
-        return api.getEntities!()
-          .flatMap((mob) => {
-            if (!('health' in mob) || !types.includes(mob.type) || mob.state !== 'alive') return [];
-            const [x, y, z] = mob.pos;
-            for (const [dx, dz] of [
-              [-1.4, 0],
-              [1.4, 0],
-              [0, -1.4],
-              [0, 1.4],
-            ]) {
-              const sx = Math.floor(x + dx!);
-              const sz = Math.floor(z + dz!);
-              const sy = Math.floor(y);
-              const block = (dy: number) => api.getBlock!(sx, sy + dy, sz).id;
-              if (
-                block(0) === 'air' &&
-                block(1) === 'air' &&
-                !['air', 'water', 'lava', 'fire', 'cactus'].includes(block(-1))
-              ) {
-                const stand: Position = [sx + 0.5, sy, sz + 0.5];
-                return [
-                  {
-                    id: mob.id,
-                    type: mob.type,
-                    stand,
-                    distance: Math.hypot(
-                      ...mob.pos.map((value, axis) => value - player.pos[axis]!),
-                    ),
-                  },
-                ];
+      this.page.evaluate(
+        ({ types, spacing, woundedId }) => {
+          const api = window.__blockcraft!;
+          const player = api.getPlayer!();
+          return api.getEntities!()
+            .flatMap((mob) => {
+              if (!('health' in mob) || !types.includes(mob.type) || mob.state !== 'alive')
+                return [];
+              const [x, y, z] = mob.pos;
+              for (const [dx, dz] of [
+                [-spacing, 0],
+                [spacing, 0],
+                [0, -spacing],
+                [0, spacing],
+              ]) {
+                const sx = Math.floor(x + dx!);
+                const sz = Math.floor(z + dz!);
+                const sy = Math.floor(y);
+                const block = (dy: number) => api.getBlock!(sx, sy + dy, sz).id;
+                if (
+                  Math.hypot(sx + 0.5 - x, sz + 0.5 - z) <= 3 &&
+                  block(0) === 'air' &&
+                  block(1) === 'air' &&
+                  !['air', 'water', 'lava', 'fire', 'cactus'].includes(block(-1))
+                ) {
+                  const stand: Position = [sx + 0.5, sy, sz + 0.5];
+                  return [
+                    {
+                      id: mob.id,
+                      type: mob.type,
+                      stand,
+                      distance: Math.hypot(
+                        ...mob.pos.map((value, axis) => value - player.pos[axis]!),
+                      ),
+                    },
+                  ];
+                }
               }
-            }
-            return [];
-          })
-          .sort((a, b) => a.distance - b.distance);
-      }, types);
+              return [];
+            })
+            .sort(
+              (a, b) =>
+                Number(b.id === woundedId) - Number(a.id === woundedId) ||
+                types.indexOf(a.type) - types.indexOf(b.type) ||
+                a.distance - b.distance,
+            );
+        },
+        { types, spacing, woundedId },
+      );
     let target: Awaited<ReturnType<typeof candidates>>[number] | undefined;
     await this.waitFor(
       'natural spawn with safe footing for ' + types.join(', '),
@@ -715,7 +726,7 @@ class Survival {
     const attack = await this.bounded(
       'fight with ' + target!.type,
       this.page.evaluate(
-        ({ id, stand, retreat, healthFloor }) => {
+        ({ id, stand, retreat, healthFloor, spacing }) => {
           const api = window.__blockcraft!;
           const find = () =>
             api.getEntities!().find((e): e is Target => 'health' in e && e.id === id);
@@ -739,6 +750,7 @@ class Survival {
           return new Promise<{
             hits: number;
             killed: boolean;
+            lowHealth?: boolean;
             pos: Position;
             damage: typeof damage;
           }>((resolve) => {
@@ -769,25 +781,37 @@ class Survival {
               }
               if (!mob || player.health <= healthFloor || now - start > 120_000) {
                 api.teleport!(...retreat);
-                resolve({ hits, killed: false, pos: player.pos, damage });
+                resolve({
+                  hits,
+                  killed: false,
+                  lowHealth: player.health <= healthFloor,
+                  pos: player.pos,
+                  damage,
+                });
                 return;
               }
               lastHealth = mob.health;
               const tick = api.getWorldTime!();
               if (tick - lastSwing >= 12) {
                 const [x, y, z] = mob.pos;
-                if (Math.hypot(x - player.pos[0], z - player.pos[2]) > 2) {
+                const distance = Math.hypot(
+                  x - player.pos[0],
+                  y - player.pos[1],
+                  z - player.pos[2],
+                );
+                if (distance > 2.9 || (spacing > 2 && distance < 1.7)) {
                   for (const [dx, dz] of [
-                    [-1.4, 0],
-                    [1.4, 0],
-                    [0, -1.4],
-                    [0, 1.4],
+                    [-spacing, 0],
+                    [spacing, 0],
+                    [0, -spacing],
+                    [0, spacing],
                   ]) {
                     const sx = Math.floor(x + dx!);
                     const sz = Math.floor(z + dz!);
                     const sy = Math.floor(y);
                     const block = (dy: number) => api.getBlock!(sx, sy + dy, sz).id;
                     if (
+                      Math.hypot(sx + 0.5 - x, sz + 0.5 - z) <= 3 &&
                       block(0) === 'air' &&
                       block(1) === 'air' &&
                       !['air', 'water', 'lava', 'fire', 'cactus'].includes(block(-1))
@@ -810,11 +834,20 @@ class Survival {
             requestAnimationFrame(swing);
           });
         },
-        { id, stand, retreat, healthFloor },
+        { id, stand, retreat, healthFloor, spacing },
       ),
       125_000,
     );
     console.log('M23 fight step ' + this.step + ' ' + target!.type, JSON.stringify(attack.damage));
+    if (attack.lowHealth && woundedId === undefined && types === hostileTypes) {
+      await this.healthReport('after retreat');
+      await this.waitFor(
+        'natural recovery to seven hearts before re-engaging',
+        async () => (await this.player()).health,
+        { ...poll, timeout: 90_000 },
+      ).toBeGreaterThanOrEqual(14);
+      return this.hunt(types, retreat, id);
+    }
     expect(attack.hits, 'the sword damaged the selected creature').toBeGreaterThan(0);
     expect(attack.killed, 'the damage sequence put that creature into its death animation').toBe(
       true,
