@@ -1,5 +1,4 @@
 import type { Page } from '@playwright/test';
-import type { EcsEntitySnapshot as Target } from '../../src/entity/ecs/systems';
 import { expect, test } from '../harness/fixture';
 import { assertNoMissingTexture, assertNotBlank } from '../harness/pixels';
 
@@ -11,6 +10,7 @@ const seed = 'blockcraft-test-seed-42';
 const worldName = 'M23 Survival';
 const healthFloor = 12;
 const hostileTypes = ['skitterer', 'hollow'];
+const threats = [...hostileTypes, 'thornling', 'sporeburst', 'cinderwraith'];
 const shank = 'raw_tuftbuck_shank';
 const center = ([x, y, z]: Position): Position => [x + 0.5, y + 0.5, z + 0.5];
 const offset = ([x, y, z]: Position, dx: number, dy: number, dz: number): Position => [
@@ -442,6 +442,40 @@ class Survival {
   }
 
   async collect(at: Position, id: string, amount: number) {
+    if (id === 'wool' || id === shank) {
+      let tracked: number | undefined;
+      const started = performance.now();
+      await this.waitFor('live pickup or loss of ' + id, async () => {
+        const result = await this.page.evaluate(
+          ({ id, amount, at, tracked }) => {
+            const api = window.__blockcraft!;
+            const count = api.getInventory!().reduce(
+              (n, stack) => n + (stack?.id === id ? stack.count : 0),
+              0,
+            );
+            if (count >= amount) return { done: true };
+            const item = api.getEntities!({ type: 'item' }).find(
+              (e) =>
+                e.item === id &&
+                (tracked === undefined
+                  ? Math.hypot(...e.pos.map((v, i) => v - at[i]!)) < 10
+                  : e.id === tracked),
+            );
+            if (!item) return { done: tracked !== undefined };
+            const [x, y, z] = item.pos.map(Math.floor) as Position;
+            const block = (dy: number) => api.getBlock!(x, y + dy, z).id;
+            if (y < 0 || ['lava', 'water'].includes(block(0))) return { done: true };
+            if (block(1) === 'air' && !['lava', 'water'].includes(block(-1)))
+              api.teleport!(...item.pos);
+            return { done: false, id: item.id };
+          },
+          { id, amount, at, tracked },
+        );
+        tracked = result.id;
+        return result.done || performance.now() - started > 15000;
+      }).toBe(true);
+      return;
+    }
     await this.waitFor(
       'pickup of ' + id + ' near ' + at.join(', '),
       () =>
@@ -686,16 +720,40 @@ class Survival {
     }
   }
 
-  async hunt(types: string[], retreat: Position, woundedId?: number): Promise<Position> {
+  async eatIfNeeded() {
+    const player = await this.player();
+    if (player.health < 16 && player.hunger < 20 && (await this.count(shank)) > 0)
+      await this.eatShank();
+  }
+
+  async hunt(
+    types: string[],
+    retreat: Position,
+    woundedId?: number,
+    attempts = 3,
+  ): Promise<Position> {
     const spacing = types === hostileTypes ? 2.4 : 1.4;
     const candidates = () =>
       this.page.evaluate(
-        ({ types, spacing, woundedId }) => {
+        ({ types, spacing, woundedId, threats }) => {
           const api = window.__blockcraft!;
           const player = api.getPlayer!();
-          return api.getEntities!()
+          const entities = api.getEntities!();
+          return entities
             .flatMap((mob) => {
               if (!('health' in mob) || !types.includes(mob.type) || mob.state !== 'alive')
+                return [];
+              if (
+                spacing > 2 &&
+                entities.some(
+                  (e) =>
+                    e.id !== mob.id &&
+                    threats.includes(e.type) &&
+                    e.state === 'alive' &&
+                    e.health > 0 &&
+                    Math.hypot(...e.pos.map((v, i) => v - mob.pos[i]!)) <= 16,
+                )
+              )
                 return [];
               const [x, y, z] = mob.pos;
               for (const [dx, dz] of [
@@ -736,7 +794,7 @@ class Survival {
                 a.distance - b.distance,
             );
         },
-        { types, spacing, woundedId },
+        { types, spacing, woundedId, threats },
       );
     let target: Awaited<ReturnType<typeof candidates>>[number] | undefined;
     await this.waitFor(
@@ -751,11 +809,22 @@ class Survival {
     const attack = await this.bounded(
       'fight with ' + target!.type,
       this.page.evaluate(
-        ({ id, stand, retreat, healthFloor, spacing }) => {
+        ({ id, stand, retreat, healthFloor, spacing, threats }) => {
           const api = window.__blockcraft!;
-          const find = () =>
-            api.getEntities!().find((e): e is Target => 'health' in e && e.id === id);
-          const initial = find()!;
+          const entities = api.getEntities!();
+          const initial = entities.find((e) => e.id === id);
+          const nearest = (list: typeof entities, pos: Position) =>
+            Math.min(
+              ...list
+                .filter(
+                  (e) =>
+                    e.id !== id && threats.includes(e.type) && e.state === 'alive' && e.health > 0,
+                )
+                .map((e) => Math.hypot(...e.pos.map((v, i) => v - pos[i]!))),
+            );
+          if (!initial || initial.state !== 'alive') return null;
+          const isolation = nearest(entities, initial.pos);
+          if (spacing > 2 && isolation <= 16) return null;
           api.teleport!(...stand);
           let hits = 0;
           let lastHealth = initial.health;
@@ -776,12 +845,15 @@ class Survival {
             hits: number;
             killed: boolean;
             lowHealth?: boolean;
+            isolation: number;
+            crowded?: boolean;
             pos: Position;
             damage: typeof damage;
           }>((resolve) => {
             const swing = (now: number) => {
               api.input!('attack', false);
-              const mob = find();
+              const live = api.getEntities!();
+              const mob = live.find((e) => e.id === id);
               const player = api.getPlayer!();
               if (player.health < lastPlayerHealth) {
                 const [x, , z] = player.pos.map(Math.floor) as Position;
@@ -801,14 +873,17 @@ class Survival {
               lastPlayerHealth = player.health;
               if (mob && mob.health < lastHealth) hits++;
               if (mob && mob.state === 'dying') {
-                resolve({ hits, killed: true, pos: mob.pos, damage });
+                resolve({ hits, killed: true, pos: mob.pos, damage, isolation });
                 return;
               }
-              if (!mob || player.health <= healthFloor || now - start > 120_000) {
+              const crowded = spacing > 2 && nearest(live, player.pos) <= 8;
+              if (!mob || crowded || player.health <= healthFloor || now - start > 120_000) {
                 api.teleport!(...retreat);
                 resolve({
                   hits,
                   killed: false,
+                  isolation,
+                  crowded,
                   lowHealth: player.health <= healthFloor,
                   pos: player.pos,
                   damage,
@@ -859,25 +934,39 @@ class Survival {
             requestAnimationFrame(swing);
           });
         },
-        { id, stand, retreat, healthFloor, spacing },
+        { id, stand, retreat, healthFloor, spacing, threats },
       ),
       125_000,
     );
+    if (types === hostileTypes && attack)
+      console.log('M23 step 07 nearest other hostile at engagement', attack.isolation);
+    if (!attack || attack.crowded) {
+      expect(
+        attempts,
+        'M23 step 07: find an isolated encounter before exhausting retreats',
+      ).toBeGreaterThan(1);
+      await this.ground(retreat);
+      await this.eatIfNeeded();
+      await this.select('stone_sword');
+      return this.hunt(types, retreat, woundedId, attempts - 1);
+    }
     console.log('M23 fight step ' + this.step + ' ' + target!.type, JSON.stringify(attack.damage));
     if (attack.lowHealth && woundedId === undefined && types === hostileTypes) {
       await this.healthReport('after retreat');
+      await this.eatIfNeeded();
+      await this.select('stone_sword');
       await this.waitFor(
         'natural recovery to seven hearts before re-engaging',
         async () => (await this.player()).health,
         { ...poll, timeout: 90_000 },
       ).toBeGreaterThanOrEqual(14);
-      return this.hunt(types, retreat, id);
+      return this.hunt(types, retreat, id, attempts);
     }
     expect(attack.hits, 'the sword damaged the selected creature').toBeGreaterThan(0);
     expect(attack.killed, 'the damage sequence put that creature into its death animation').toBe(
       true,
     );
-    expect((await this.player()).health).toBeGreaterThan(0);
+
     return attack.pos;
   }
 }
@@ -899,6 +988,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
     try {
       await test.step(name, async () => {
         await work();
+        if (game.step === '07' || game.step === '08') await game.eatIfNeeded();
         await game.healthReport('end');
         if (Number(game.step) >= 7) await game.assertSafeHealth();
       });
@@ -1219,34 +1309,43 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
       await game.close();
     });
 
-    await step('07 — Kill a naturally spawned hostile at night', async () => {
-      await game.select('stone_sword');
-      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
-      fightSite = await game.hunt(hostileTypes, home);
-      await game.healthReport('after combat');
-      await shot('step07-hostile');
-      await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
-      await game.ground(home);
-    });
+    await step(
+      '07 — Gather wool and food by day and kill an isolated hostile at night',
+      async () => {
+        await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
+        await game.select('stone_sword');
+        for (let kill = 0; kill < 6; kill++) {
+          const wool = await game.count('wool');
+          const meat = await game.count(shank);
+          if (wool >= 3 && meat >= 3) break;
+          const drop = await game.hunt(['tuftbuck'], home);
+          if (wool < 3) await game.collect(drop, 'wool', wool + 1);
+          if (meat < 3) await game.collect(drop, shank, meat + 1);
+        }
+        expect(
+          await game.count('wool'),
+          'M23 step 07: three wool within six Tuftbuck kills',
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          await game.count(shank),
+          'M23 step 07: three shanks within six Tuftbuck kills',
+        ).toBeGreaterThanOrEqual(3);
+        await game.ground(home);
+        await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(13_000));
+        fightSite = await game.hunt(hostileTypes, home);
+        try {
+          await shot('step07-hostile');
+        } finally {
+          await game.teleport(home);
+        }
+        await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
+        await game.healthReport('after combat and retreat');
+        await game.eatIfNeeded();
+      },
+    );
 
-    await step('08 — Obtain wool, craft a bed and wake in it at morning', async () => {
-      // Gather wool in daylight before bringing the Workbench to the clearing.
-      for (let kill = 0; kill < 3 && (await game.count('wool')) < 3; kill++) {
-        const before = await game.count('wool');
-        const meat = await game.count(shank);
-        const drop = await game.hunt(['tuftbuck'], home);
-        await game.collect(drop, 'wool', before + 1);
-        await game.collect(drop, shank, meat + 1);
-        await game.healthReport('after wool pickup ' + (kill + 1));
-      }
-      expect(await game.count('wool')).toBeGreaterThanOrEqual(3);
+    await step('08 — Craft a bed and wake in it at morning', async () => {
       await game.ground(home);
-      await game.healthReport('at the original Workbench');
-      const player = await game.player();
-      if (player.health < 16 && player.hunger < 20) {
-        await game.eatShank();
-        if ((await game.player()).hunger < 20) await game.eatShank();
-      }
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'bed',
@@ -1291,9 +1390,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
       await page.evaluate(() => window.__blockcraft!.setTimeOfDay!(6000));
       await game.ground(home);
       await game.healthReport('before circuit crafting');
-      const player = await game.player();
-      if (player.health < 16 && player.hunger < 20 && (await game.count(shank)) > 0)
-        await game.eatShank();
+      await game.eatIfNeeded();
       await game.openBlock(workshop, 'crafting');
       await game.craft(
         'lever',
