@@ -51,7 +51,7 @@ Done (merged; notes in `progress/`): every SPEC task M00a–M22d (M22d #92, mast
 
 Builder slots: 2 Codex + 1 Claude cloud; 2 Codex at once = smaller Codex model (owner quota). Claude Code cloud builders are fine for fix work (PERF-batch fixes); their permission classifier may block test edits -> owner answers the QUESTION in that session.
 
-Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, head bc28826, Verify #446 green = pass 1 of 3; owner to rerun shard-4 job 150617727900 twice; review r2 after final docs commit (reviewer session_0155bUSBdK19temN89zJBbUY)) last (+ M23-fix-N). README after M23.
+Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, head bc28826; #446 attempt 1 green, attempts 2+3 red (night combat flakes); Codex hardening steps 07-08; 3x restarts on new head; review r2 after final docs commit (reviewer session_0155bUSBdK19temN89zJBbUY)) last (+ M23-fix-N). README after M23.
 In flight: M23 (Codex).
 Next for owner: M22d prompt when asked. Open perf question: owner to send F3 fps without recording, Task Manager GPU 3D %, chrome://gpu GL_RENDERER line (ANGLE backend), to decide on any PERF-2.
 
@@ -107,7 +107,6 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
   - M07a: water isn't replaceable for placement (revisit with buckets).
 
 ## Log (oldest first; keep the last 20)
-- 2026-11-19: #90 round-2 review PASS; ready for owner merge. Then only M22d left in M22, then M23.
 - 2026-11-19: Owner merged #90 (M22c) -> master c7909b1. Gave PERF-batch prompt.
 - 2026-11-20: PERF-batch PR #91 CI red (resource release bugs). Gave Claude Code cloud fix prompt.
 - 2026-11-21: PERF-batch review round 1 CHANGES NEEDED (fence hole, +150 ms first terrain). Sent fix instructions to builder directly.
@@ -127,3 +126,4 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
 - 2026-12-12: #93 review r1 CHANGES NEEDED: blocking = progress/M23.md step05 narrative says 9 copper, PNG shows 17. Elevated to required: player health falls to ~1 heart by step 10 (death = flake risk for 3x; diagnose damage source, move steps 9-10 to a safe lit surface spot via teleport / fight attackers, never heal via debug, add health guard assertions); step09 PNG shows lamp unlit (wait for remesh before shot). Docs: step07 wording, stale 15-min line, Status value, record #443. Owner told to hold shard-4 reruns until the fix head is green.
 - 2026-12-12: M23 QUESTION: 2-core container can't finish a local no-retry pass (timeouts step 01/08). Decided: drop the local-pass requirement for this revision; push after typecheck/lint/unit pass; CI run on the new head = validation and pass 1 of 3; step09 + any changed PNGs taken from CI artifact verification-artifacts-shard-4 (7-day retention), opened and described, committed in the final docs commit. Post-bed health loss cause unknown; 6-heart floor will name it on CI.
 - 2026-12-13: #93 Verify #445 (227a322) red: shard 4 80 min, m23 22 min, failed step 09 health floor (combat took health to 11.3 < 12). Verify #446 (run 48969784444, bc28826: eat shanks, clearing 18+ blocks from fight) green: 55/53+1 flaky m08b:45/54/54; shard 4 49 min; m23 13.3 min, health 16-18 throughout. Harness Guard startup_failure 3x (#337/#339/#340, 0 jobs, workflow unchanged) -> owner checks run page error. I can't download artifacts (blob host blocked by proxy).
+- 2026-12-14: #446 reruns: attempt 2 (job 150958515568) failed step 08 wool pickup (drop near -113.7,94.5,-23.5 never collected; health 20->14 after combat while a hollow was still near); attempt 3 (job 150972039403) failed step 07 floor wait (14 after combat -> 7, skitterer near; regen at hunger 19 too slow/stops as exhaustion drops hunger <18). Asked Codex: isolated target + retreat right after kill, food (Tuftbuck shanks) gathered in daylight before night, live item-entity pickup + extra kills, then fresh 3x on new head.
