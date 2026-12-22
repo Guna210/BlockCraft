@@ -36,6 +36,6 @@ The Workbench previously registered the original inventory hitboxes first and th
 
 ## Verification
 
-The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes. The publish gate requires one complete local Playwright pass with zero retries, all ten reviewed screenshots and the M23 quick verification evidence. For review round 1, the owner directed that typecheck, lint, placeholders and unit tests run locally, with PR Verify providing the playthrough and step timings.
+The test has a 60-minute local timeout and a 25-minute CI timeout. The CI duration target is 15 minutes.
 
-After the first green Verify run on the PR head, the owner reruns the shard containing M23 twice. All three executions must pass M23 with zero retries. Record the run and job IDs and the M23 duration for each execution in the handoff before marking the PR verified.
+The three-in-a-row proof used GitHub Actions reruns of shard 4. The first run and three reruns of [Verify #447](https://github.com/Guna210/BlockCraft/actions/runs/49370827789) on `f492111` all passed M23 with zero retries. The [handoff](../progress/M23.md) records the four jobs, durations, unrelated failures and attempt 4 screenshot source.
