@@ -51,7 +51,7 @@ Done (merged; notes in `progress/`): every SPEC task M00a–M23 (M23 #93, master
 
 Builder slots: 2 Codex + 1 Claude cloud; 2 Codex at once = smaller Codex model (owner quota). Claude Code cloud builders are fine for fix work (PERF-batch fixes); their permission classifier may block test edits -> owner answers the QUESTION in that session.
 
-Remaining SPEC tasks: none. README (owner-added) is the last task.
+Remaining SPEC tasks: none. README (owner-added) prompt given 2026-12-24 (branch claude/readme): README + menu version label from package.json (was 'BLOCKCRAFT M18', src/ui/main-menu.ts:359) + random panorama seed per menu show with spot finder (was fixed PANORAMA_SEED 'blockcraft-panorama', world-manager.ts:129). Play link https://blockcraft-b0f.pages.dev (owner to confirm). G12 already fixed in M22d #92.
 In flight: none. Master push Verify #449 (run 51650175121) on ca13544 running at merge.
 Next for owner: M22d prompt when asked. Open perf question: owner to send F3 fps without recording, Task Manager GPU 3D %, chrome://gpu GL_RENDERER line (ANGLE backend), to decide on any PERF-2.
 
@@ -107,7 +107,6 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
   - M07a: water isn't replaceable for placement (revisit with buckets).
 
 ## Log (oldest first; keep the last 20)
-- 2026-11-26: PERF-batch review PASS, head re-run green. Offered final small commit (prepareFrame flag, counter assertion, handoff) before merge.
 - 2026-11-26: Owner merged PERF-batch #91 (master 3de3483). CONTEXT refreshed for compaction: next = owner real-HW trace, then M22d, M23.
 - 2026-11-26: Owner real-HW trace after PERF-batch: ~20 -> ~34 fps while recording, main thread now mostly idle, GPU process still saturated. Asked for fps/GPU%/chrome://gpu before any PERF-2.
 - 2026-11-26: Gave M22d prompt (Codex): new ACCESS tab (subtitles, reducedMotion, highContrast, default off), subtitles emitted in AudioService.play before context check, try/catch boundary in main loop + window error listeners, warn not console.error, debug injectFault, G12 listener clamp fix included as owner extra.
@@ -127,3 +126,4 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
 - 2026-12-24: #93 final docs commit 32d36e2 (docs/PNG only vs f492111), Verify #448 run 51143545117 green, title '— verified'. I opened step09 PNG: lamp and trace visibly lit, full health. Sent round 2 to reviewer session_0155bUSBdK19temN89zJBbUY. Harness Guard startup_failure 5th time (#342).
 - 2026-12-24: #93 review round 2 PASS (no blocking). Non-blocking: m23 21.1 min vs 25-min CI timeout is tight; handoff doesn't cite #448; step 1/4/7 shots low-info. Recommended merge; README is the last task.
 - 2026-12-24: Owner merged M23 #93 (master ca13544). All SPEC tasks done. Next: README prompt when asked; Harness Guard startup_failure still to diagnose (owner); master Verify #449 running.
+- 2026-12-24: Owner asked README prompt + dynamic version label + dynamic menu seed + G12 fix. Told owner G12 is already on master (M22d #92, setAudioParamTarget clampGain). Gave README prompt (Codex).
