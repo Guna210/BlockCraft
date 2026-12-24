@@ -51,7 +51,7 @@ Done (merged; notes in `progress/`): every SPEC task M00a–M22d (M22d #92, mast
 
 Builder slots: 2 Codex + 1 Claude cloud; 2 Codex at once = smaller Codex model (owner quota). Claude Code cloud builders are fine for fix work (PERF-batch fixes); their permission classifier may block test edits -> owner answers the QUESTION in that session.
 
-Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, head f492111; 3x DONE: Verify #447 run 49370827789 attempts 1-4 m23 green, 0 retries; Codex final docs commit (IDs, CI screenshots, verified title) then review r2; review r2 after final docs commit (reviewer session_0155bUSBdK19temN89zJBbUY)) last (+ M23-fix-N). README after M23.
+Remaining SPEC tasks: M23 (Codex, PR #93 [INCOMPLETE], head 8de5ab7, head f492111; 3x DONE: Verify #447 run 49370827789 attempts 1-4 m23 green, 0 retries; final docs head 32d36e2 (Verify #448 green), title verified; review r2 sent; review r2 after final docs commit (reviewer session_0155bUSBdK19temN89zJBbUY)) last (+ M23-fix-N). README after M23.
 In flight: M23 (Codex).
 Next for owner: M22d prompt when asked. Open perf question: owner to send F3 fps without recording, Task Manager GPU 3D %, chrome://gpu GL_RENDERER line (ANGLE backend), to decide on any PERF-2.
 
@@ -107,7 +107,6 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
   - M07a: water isn't replaceable for placement (revisit with buckets).
 
 ## Log (oldest first; keep the last 20)
-- 2026-11-21: PERF-batch review round 1 CHANGES NEEDED (fence hole, +150 ms first terrain). Sent fix instructions to builder directly.
 - 2026-11-21: PERF-batch round 3 exhausted (queueSerial unresolved). Asked owner whether to start new builder; gave prompt.
 - 2026-11-26: PERF-batch queueSerial fixed (F+G+load fix, 0 in 2 runs). Gave new reviewer prompt; owner to rerun failed shard + real-HW trace.
 - 2026-11-26: PERF-batch review PASS, head re-run green. Offered final small commit (prepareFrame flag, counter assertion, handoff) before merge.
@@ -127,3 +126,4 @@ Merge rule: the second PR to merge clicks Update branch and needs a fresh green 
 - 2026-12-14: #446 reruns: attempt 2 (job 150958515568) failed step 08 wool pickup (drop near -113.7,94.5,-23.5 never collected; health 20->14 after combat while a hollow was still near); attempt 3 (job 150972039403) failed step 07 floor wait (14 after combat -> 7, skitterer near; regen at hunger 19 too slow/stops as exhaustion drops hunger <18). Asked Codex: isolated target + retreat right after kill, food (Tuftbuck shanks) gathered in daylight before night, live item-entity pickup + extra kills, then fresh 3x on new head.
 - 2026-12-17: #93 f492111 (food before night, isolated hostile 20.8 blocks): Verify #447 green: 54/54+1 flaky m04:66/54/53+1 flaky m21c-world; health 20 all steps; but slow runner: m23 21 min, shard 4 79 min (limit 90), shard 1 32 min. Harness Guard startup_failure 4th time (#341); owner hasn't checked yet.
 - 2026-12-19: #93 3-in-a-row met (4 in a row): run 49370827789 shard-4 jobs 151942850470 / 154135936913 / 154164266566 / 155831742734, m23 21.1/13.1/13.4/17.4 min, 0 retries, 0 queueSerial; shard 4 79/49/49/66 min. Owner re-ran all jobs each time; attempt 2 aggregate red only from shard 1 m21b-server unit race (dist-server/generation-worker.js missing, known infra follow-up). Asked Codex for final docs commit.
+- 2026-12-24: #93 final docs commit 32d36e2 (docs/PNG only vs f492111), Verify #448 run 51143545117 green, title '— verified'. I opened step09 PNG: lamp and trace visibly lit, full health. Sent round 2 to reviewer session_0155bUSBdK19temN89zJBbUY. Harness Guard startup_failure 5th time (#342).
