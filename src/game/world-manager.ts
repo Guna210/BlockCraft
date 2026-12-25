@@ -1,3 +1,4 @@
+import type { PanoramaSpot } from '../ui/panorama-spot';
 import { useEmberFlint } from '../gameplay/portal-use';
 import { DropRenderer } from '../render/drops';
 import { MovingBlockRenderer } from '../render/moving-blocks';
@@ -125,10 +126,6 @@ import type { MeshResult } from '../mesh/worker-pool';
  */
 const PERIMETER_RING = 1;
 
-/** The world behind the main menu (decisions/M18a-menus.md). */
-export const PANORAMA_SEED = 'blockcraft-panorama';
-/** A valley of the panorama seed ringed by hills: land in nearly every direction. */
-export const PANORAMA_CENTER = { x: -64, z: -224 } as const;
 const PANORAMA_RENDER_DISTANCE = 4;
 const PANORAMA_TIME = 6000;
 const NO_ACTIVE_PARTICLES = { rain: 0, snow: 0 };
@@ -1042,7 +1039,7 @@ export class WorldManager {
    * Starts streaming the main-menu panorama: an unsaved world of the panorama seed at render
    * distance 4, noon, with nothing simulated. The menu turns the camera (main.ts).
    */
-  public startPanorama(): void {
+  public startPanorama({ seed, center }: PanoramaSpot): void {
     if (this.panorama || this.world || !this.camera) return;
     this.panorama = true;
     this.panoramaStarts++;
@@ -1050,8 +1047,8 @@ export class WorldManager {
     resetWorldTime();
     setWorldTime(PANORAMA_TIME);
     resetWeather();
-    this.worldSeedStr = PANORAMA_SEED;
-    this.worldSeed = hashString(PANORAMA_SEED);
+    this.worldSeedStr = seed;
+    this.worldSeed = hashString(seed);
     this.setWorldKind('default', { ...DEFAULT_WORLD_OPTIONS });
     this.worldEpoch++;
     this.resetSectionWorkStats();
@@ -1067,7 +1064,7 @@ export class WorldManager {
     // Not the debug API's world: debug calls made in the menu keep addressing their own world.
     this.panoramaSavedRenderDistance = this.streamer.renderDistance;
     this.streamer.setRenderDistance(PANORAMA_RENDER_DISTANCE);
-    this.streamer.reset(Math.floor(PANORAMA_CENTER.x / 16), Math.floor(PANORAMA_CENTER.z / 16));
+    this.streamer.reset(Math.floor(center.x / 16), Math.floor(center.z / 16));
     this.streamer.active = true;
     this.streamer.backgroundEnabled = true;
     this.updateStreamerLimits();
