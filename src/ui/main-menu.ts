@@ -3,15 +3,32 @@ import rawSplashes from '../../data/splashes.json';
 import type { Camera } from '../render/camera';
 import type { GLWrapper } from '../render/gl';
 import { MenuOverlayRenderer, overlayLayer, type OverlayLayer } from '../render/menu-overlay';
-import { deriveSeed, hashString } from '../engine/rng';
-import { sampleTerrainTopY } from '../gen/terrain-height';
-import { withTerrainVariant } from '../gen/world-options';
-import { PANORAMA_CENTER, PANORAMA_SEED, type WorldManager } from '../game/world-manager';
+import { version } from '../../package.json';
+import type { WorldManager } from '../game/world-manager';
+import { findPanoramaSpot, type PanoramaSpot } from './panorama-spot';
 import { drawButton, drawPanel, UI, uiScaleFor, type Rect } from './ui-kit';
 import { drawText, GLYPH_HEIGHT, textWidth } from './pixel-font';
 import { renderLogo } from './logo';
 import { isActionCode } from '../engine/keybinds';
 import { settings } from '../engine/settings';
+
+export const VERSION_LABEL = `BLOCKCRAFT V${version}`;
+
+function randomSeed(): string {
+  return crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
+
+/** Two different seeds can both resolve to the old valley. Bound redraws for that case. */
+export function nextPanorama(
+  previous: string | undefined,
+  pin: string | null,
+  draw = randomSeed,
+): PanoramaSpot {
+  if (pin !== null) return findPanoramaSpot(pin);
+  let spot = findPanoramaSpot(draw());
+  for (let i = 1; i < 5 && spot.seed === previous; i++) spot = findPanoramaSpot(draw());
+  return spot;
+}
 
 /** The splash lines one is picked from each time the menu is shown (data/splashes.json). */
 export const SPLASHES: readonly string[] = rawSplashes as string[];
@@ -79,7 +96,9 @@ export class MainMenu {
   private frameDirty = true;
   private panoramaTimer: number | undefined;
   private panoramaStart = 0;
-  private panoramaY = 100;
+  private spot: PanoramaSpot | null = null;
+  public pinnedPanoramaSeed: string | null = null;
+
   private scale = 1;
   private uiW = 320;
   private uiH = 240;
@@ -207,33 +226,28 @@ export class MainMenu {
     return this.splash;
   }
 
+  get panoramaSpot(): PanoramaSpot | null {
+    return this.manager.panorama ? this.spot : null;
+  }
+
   private beginPanorama(): void {
     this.panoramaTimer = undefined;
     if (!this.visible || this.manager.world) return;
-    // Low over the valley floor, clear of the ground right around the camera, so the hills fill
-    // the view rather than the edge of the loaded area.
-    const terrainSeed = deriveSeed(hashString(PANORAMA_SEED), 'terrain_shape');
-    let top = 64;
-    withTerrainVariant({ type: 'default' }, () => {
-      for (let dx = -8; dx <= 8; dx += 4)
-        for (let dz = -8; dz <= 8; dz += 4)
-          top = Math.max(
-            top,
-            sampleTerrainTopY(terrainSeed, PANORAMA_CENTER.x + dx, PANORAMA_CENTER.z + dz),
-          );
-    });
-    this.panoramaY = top + 16;
+    this.spot = nextPanorama(this.spot?.seed, this.pinnedPanoramaSeed);
     this.panoramaStart = performance.now();
-    this.manager.startPanorama();
+    this.manager.startPanorama(this.spot);
     this.updateCamera(this.panoramaStart);
   }
 
   /** Turns the panorama camera: one revolution every 120 s around a fixed point. */
   updateCamera(now: number): void {
+    if (!this.spot) return;
+    const { x, y, z } = this.spot.center;
     const turn = ((now - this.panoramaStart) / PANORAMA_TURN_MS) * Math.PI * 2;
-    this.camera.position = vec3.fromValues(PANORAMA_CENTER.x, this.panoramaY, PANORAMA_CENTER.z);
+    this.camera.position = vec3.fromValues(x, y, z);
     this.camera.yaw = -Math.PI / 2 + turn;
-    this.camera.pitch = -0.12;
+    // Keep nearby terrain in view even when the camera turns downhill.
+    this.camera.pitch = -0.36;
     this.camera.updateView();
   }
 
@@ -356,9 +370,8 @@ export class MainMenu {
     for (const name of Object.keys(rects) as MenuButton[])
       drawButton(ctx, rects[name]!, BUTTON_LABELS[name].text, 1, this.hovered === name);
     if (!this.credits) {
-      const left = 'BLOCKCRAFT M18';
       const right = 'NOTHING HERE WAS DOWNLOADED';
-      drawText(ctx, left, 3, this.uiH - 10, 1, UI.text, UI.outline);
+      drawText(ctx, VERSION_LABEL, 3, this.uiH - 10, 1, UI.text, UI.outline);
       drawText(ctx, right, this.uiW - textWidth(right) - 4, this.uiH - 10, 1, UI.text, UI.outline);
     }
   }

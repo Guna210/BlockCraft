@@ -48,11 +48,16 @@ export interface BlockCraftDebugAPI {
   setItemDamage?: (slot: number, damage: number) => void;
   openScreen?: (name: import('../../ui/ui-manager').ScreenName | 'none') => void;
   getScreen?: () => import('../../ui/ui-manager').ScreenSnapshot;
+  /** Pin future panorama starts, or pass null to resume random seeds. */
+  setPanoramaSeed?: (seed: string | null) => void;
   /**
    * Main menu and panorama state: whether each is up, how often the panorama has started, what its
    * last teardown left behind, and GPU columns with meshes that are not in the loaded world.
    */
   getMenuState?: () => {
+    versionLabel: string;
+    panoramaSeed: string | null;
+    panoramaCenter: { x: number; y: number; z: number } | null;
     menuVisible: boolean;
     panorama: boolean;
     panoramaStarts: number;

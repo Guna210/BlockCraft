@@ -16,6 +16,7 @@
     "verify": "node scripts/verify.mjs",
     "verify:quick": "node scripts/verify-quick.mjs",
     "bench": "node scripts/bench.mjs",
+    "readme:shots": "playwright test --config scripts/readme-shots.config.ts",
     "build:server": "vite build --config vite.server.config.ts",
     "server": "npm run build:server && node dist-server/main.js"
   },

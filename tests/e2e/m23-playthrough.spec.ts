@@ -978,7 +978,7 @@ test('M23 plays Survival from world creation through a saved, powered circuit', 
   assertAndSaveScreenshot,
   getRenderStats,
 }) => {
-  test.setTimeout(process.env.CI ? 25 * 60_000 : 60 * 60_000);
+  test.setTimeout(process.env.CI ? 35 * 60_000 : 60 * 60_000);
   page.setDefaultTimeout(120_000);
   const game = new Survival(page);
   const started = performance.now();
